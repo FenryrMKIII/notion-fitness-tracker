@@ -268,20 +268,26 @@ def test_garmin_archive_formats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setenv("GARMIN_EMAIL", "synthetic@example.org")
     monkeypatch.setenv("GARMIN_PASSWORD", "synthetic")
-    for idx, prefix in enumerate(("", "./", ".garmin_tokens/")):
+    for idx, prefix in enumerate(("", "./", ".garmin_tokens/", "legacy")):
         folder = tmp_path / str(idx)
         monkeypatch.setattr(garmin_sync, "GARMIN_TOKEN_DIR", str(folder))
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-            for name in ("oauth1_token.json", "oauth2_token.json", "unused"):
-                info = tarfile.TarInfo(prefix + name)
+            names = (
+                ("oauth1_token.json", "oauth2_token.json")
+                if prefix == "legacy"
+                else ("garmin_tokens.json", "unused")
+            )
+            for name in names:
+                info = tarfile.TarInfo(name if prefix == "legacy" else prefix + name)
                 info.size = 2
                 tar.addfile(info, io.BytesIO(b"{}"))
         monkeypatch.setenv("GARMIN_TOKENS", base64.b64encode(archive.getvalue()).decode())
         with patch.object(garmin_sync, "Garmin") as client:
+            client.return_value.login.return_value = (None, None)
             garmin_sync.get_garmin_client()
+            if prefix == "legacy":
+                client.return_value.login.assert_called_once_with(None)
+                continue
             client.return_value.login.assert_called_once_with(str(folder))
-        assert sorted(p.name for p in folder.iterdir()) == [
-            "oauth1_token.json",
-            "oauth2_token.json",
-        ]
+        assert sorted(p.name for p in folder.iterdir()) == ["garmin_tokens.json"]

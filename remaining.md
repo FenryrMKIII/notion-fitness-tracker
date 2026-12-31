@@ -7,7 +7,9 @@
 2. Keep the existing source secrets. Hevy uses `HEVY_API_KEY`, Garmin uses
    `GARMIN_EMAIL`, `GARMIN_PASSWORD` and `GARMIN_TOKENS`, and Stryd uses
    `STRYD_EMAIL` and `STRYD_PASSWORD`. To refresh Garmin tokens locally,
-   run `uv run python -m scripts.refresh_garmin_tokens --upload`.
+   run `uv run python -m scripts.refresh_garmin_tokens --upload`. This replaces
+   legacy OAuth archives with a native Garmin session. If the archive only
+   contains legacy tokens, Actions attempts a fresh sign-in.
 3. Ensure Actions can write the `fitness-data` branch and set Pages to
    **GitHub Actions**. Once the workflows are on the default branch, run
    **Actions → Initialize Fitness Database** once, before running any sync.

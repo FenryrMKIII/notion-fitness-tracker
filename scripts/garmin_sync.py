@@ -48,13 +48,8 @@ GARMIN_TOKEN_DIR = os.environ.get("GARMIN_TOKEN_DIR", ".garmin_tokens")
 
 
 def get_garmin_client() -> Garmin:
-    """Authenticate with Garmin Connect using cached tokens or email/password.
-
-    Garmin aggressively rate-limits SSO logins from cloud IPs (GitHub Actions).
-    Token caching lets us skip SSO entirely on subsequent runs — garth
-    auto-refreshes the access token using the stored OAuth1 token (~1 year
-    lifetime).
-    """
+    """Resume a native Garmin session or sign in with the source credentials."""
+    logging.getLogger("garminconnect").setLevel(logging.CRITICAL)
     email = os.environ.get("GARMIN_EMAIL")
     password = os.environ.get("GARMIN_PASSWORD")
     if not email or not password:
@@ -63,42 +58,27 @@ def get_garmin_client() -> Garmin:
         )
 
     token_dir = Path(GARMIN_TOKEN_DIR)
-    client = Garmin(email, password)
-
-    # CI receives a base64-encoded archive from refresh_garmin_tokens.py.
-    # Only materialize the two OAuth files. Never publish them to the Actions cache.
+    client = Garmin(email, password, return_on_mfa=bool(os.getenv("GITHUB_ACTIONS")))
+    token_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token_file = token_dir / "garmin_tokens.json"
     if encoded := os.environ.pop("GARMIN_TOKENS", None):
-        token_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Only restore the native session file, never extract arbitrary archive paths.
         with tarfile.open(fileobj=io.BytesIO(base64.b64decode(encoded)), mode="r:gz") as archive:
-            for name in ("oauth1_token.json", "oauth2_token.json"):
-                # Older tar -C DIR . archives prefix filenames with ./.
-                matches = [m for m in archive if m.isfile() and Path(m.name).name == name]
-                if len(matches) != 1:
-                    raise ConfigurationError(f"Expected one {name} in the Garmin archive")
+            matches = [m for m in archive if m.isfile() and Path(m.name).name == token_file.name]
+            if len(matches) > 1:
+                raise ConfigurationError("Ambiguous Garmin token archive")
+            if matches:
                 stream = archive.extractfile(matches[0])
                 if stream is None:
                     raise ConfigurationError("Missing Garmin token file")
-                (token_dir / name).write_bytes(stream.read())
+                token_file.write_bytes(stream.read())
+            else:
+                logger.info("Legacy Garmin archive. Native sign-in required.")
 
-    # Try resuming from cached tokens first
-    if token_dir.is_dir():
-        try:
-            client.login(str(token_dir))
-            # Re-save tokens so refreshed access tokens are persisted
-            client.garth.dump(str(token_dir))
-            logger.info("Resumed Garmin session from cached tokens")
-            return client
-        except Exception as exc:
-            logger.warning(
-                "Cached tokens invalid, falling back to login: %s",
-                type(exc).__name__,
-            )
-
-    # Fresh login — will fail on cloud IPs if rate-limited
-    client.login()
-    token_dir.mkdir(parents=True, exist_ok=True)
-    client.garth.dump(str(token_dir))
-    logger.info("Garmin login succeeded, tokens cached to %s", token_dir)
+    mfa, _ = client.login(str(token_dir) if token_file.exists() else None)
+    if mfa:
+        raise ConfigurationError("Garmin requires MFA. Refresh the session locally with --upload.")
+    client.client.dump(str(token_dir))
     return client
 
 

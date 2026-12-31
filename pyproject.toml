@@ -5,7 +5,7 @@ description = "Sync Garmin, Hevy and Stryd to SQLite for GitHub Pages"
 requires-python = ">=3.11"
 dependencies = [
     "requests>=2.31.0",
-    "garminconnect>=0.2.25",
+    "garminconnect>=0.3.2,<0.4",
     "python-dotenv>=1.0.0",
 ]
 

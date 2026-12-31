@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Refresh Garmin OAuth tokens and upload to GitHub Actions secrets.
+"""Refresh Garmin session tokens and upload to GitHub Actions secrets.
 
-Run this locally when the cached Garmin tokens expire (~1 year) and the
+Run this locally when the cached Garmin tokens expire and the
 Running Sync workflow starts failing with 429 rate-limit errors.
 
 Usage:
@@ -38,8 +38,8 @@ def login_and_save_tokens() -> None:
 
     client = Garmin(email, password)
     client.login()
-    os.makedirs(TOKEN_DIR, exist_ok=True)
-    client.garth.dump(TOKEN_DIR)
+    os.makedirs(TOKEN_DIR, mode=0o700, exist_ok=True)
+    client.client.dump(TOKEN_DIR)
     logger.info("Garmin login succeeded, tokens saved to %s/", TOKEN_DIR)
 
 
@@ -47,15 +47,19 @@ def upload_tokens_to_github() -> None:
     """Base64-encode tokens and upload as a GitHub Actions secret."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name in os.listdir(TOKEN_DIR):
-            tar.add(os.path.join(TOKEN_DIR, name), arcname=name)
+        tar.add(os.path.join(TOKEN_DIR, "garmin_tokens.json"), arcname="garmin_tokens.json")
     encoded = base64.b64encode(buf.getvalue()).decode()
 
     result = subprocess.run(
         [
-            "gh", "secret", "set", SECRET_NAME,
-            "-R", REPO,
-            "--env", ENVIRONMENT,
+            "gh",
+            "secret",
+            "set",
+            SECRET_NAME,
+            "-R",
+            REPO,
+            "--env",
+            ENVIRONMENT,
         ],
         input=encoded,
         text=True,
@@ -68,9 +72,7 @@ def upload_tokens_to_github() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Refresh Garmin OAuth tokens for CI"
-    )
+    parser = argparse.ArgumentParser(description="Refresh Garmin session tokens for CI")
     parser.add_argument(
         "--upload",
         action="store_true",
@@ -89,12 +91,7 @@ def main() -> None:
     if args.upload:
         upload_tokens_to_github()
     else:
-        logger.info(
-            "Tokens saved locally. Run with --upload to push to GitHub, or run:\n"
-            "  tar -czf - -C %s . | base64 | tr -d '\\n' | "
-            "gh secret set %s -R %s --env %s",
-            TOKEN_DIR, SECRET_NAME, REPO, ENVIRONMENT,
-        )
+        logger.info("Tokens saved locally. Run with --upload to push to GitHub.")
 
 
 if __name__ == "__main__":
