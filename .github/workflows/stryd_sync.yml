@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       debug:
-        description: 'Dump raw Stryd API response to discover fields'
+        description: 'Show Stryd field names only'
         type: boolean
         default: false
       verbose:
@@ -21,10 +21,10 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: stryd-sync
+  group: fitness-db-writers
   cancel-in-progress: false
 
 jobs:
@@ -40,8 +40,6 @@ jobs:
           missing=""
           [ -z "$STRYD_EMAIL" ] && missing="$missing STRYD_EMAIL"
           [ -z "$STRYD_PASSWORD" ] && missing="$missing STRYD_PASSWORD"
-          [ -z "$NOTION_API_KEY" ] && missing="$missing NOTION_API_KEY"
-          [ -z "$NOTION_TRAINING_DB_ID" ] && missing="$missing NOTION_TRAINING_DB_ID"
           if [ -n "$missing" ]; then
             echo "::error::Missing required secrets:$missing"
             exit 1
@@ -49,8 +47,6 @@ jobs:
         env:
           STRYD_EMAIL: ${{ secrets.STRYD_EMAIL }}
           STRYD_PASSWORD: ${{ secrets.STRYD_PASSWORD }}
-          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
-          NOTION_TRAINING_DB_ID: ${{ secrets.NOTION_TRAINING_DB_ID }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
@@ -61,18 +57,29 @@ jobs:
         run: uv python install
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --frozen
+
+      - name: Restore encrypted SQLite database
+        id: restore
+        env:
+          FITNESS_DB_KEY: ${{ secrets.FITNESS_DB_KEY }}
+        run: bash scripts/snapshot.sh restore
 
       - name: Run Stryd sync
         env:
           STRYD_EMAIL: ${{ secrets.STRYD_EMAIL }}
           STRYD_PASSWORD: ${{ secrets.STRYD_PASSWORD }}
-          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
-          NOTION_TRAINING_DB_ID: ${{ secrets.NOTION_TRAINING_DB_ID }}
+          INPUT_SINCE: ${{ inputs.since }}
         run: |
           args=""
           [ "${{ inputs.full }}" = "true" ] && args="$args --full"
-          [ -n "${{ inputs.since }}" ] && args="$args --since ${{ inputs.since }}"
+          [ -n "$INPUT_SINCE" ] && args="$args --since $INPUT_SINCE"
           [ "${{ inputs.debug }}" = "true" ] && args="$args --debug"
           [ "${{ inputs.verbose }}" = "true" ] && args="$args --verbose"
           uv run python -m scripts.stryd_sync $args
+
+      - name: Save encrypted SQLite database
+        if: "!cancelled() && steps.restore.outcome == 'success'"
+        env:
+          FITNESS_DB_KEY: ${{ secrets.FITNESS_DB_KEY }}
+        run: bash scripts/snapshot.sh save

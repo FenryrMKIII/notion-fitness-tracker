@@ -1,7 +1,7 @@
 [project]
 name = "notion-fitness-tracker"
 version = "0.1.0"
-description = "Sync fitness data from Hevy, Strava, and Garmin to Notion"
+description = "Sync Garmin, Hevy and Stryd to SQLite for GitHub Pages"
 requires-python = ">=3.11"
 dependencies = [
     "requests>=2.31.0",
@@ -13,7 +13,7 @@ dependencies = [
 hevy-sync = "scripts.hevy_sync:main"
 garmin-sync = "scripts.garmin_sync:main"
 stryd-sync = "scripts.stryd_sync:main"
-dashboard-update = "scripts.update_dashboard:main"
+dashboard-update = "scripts.generate_charts_data:main"
 
 [dependency-groups]
 dev = [

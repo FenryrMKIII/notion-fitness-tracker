@@ -31,3 +31,8 @@ site/data.json
 
 # Claude
 .claude/
+
+# Private fitness database and SQLite journals
+*.sqlite*
+*.db
+*.db-*

@@ -18,7 +18,7 @@ import subprocess
 import tarfile
 
 from dotenv import load_dotenv
-from garminconnect import Garmin
+from garminconnect import Garmin  # type: ignore[import-untyped]
 
 logger = logging.getLogger(__name__)
 

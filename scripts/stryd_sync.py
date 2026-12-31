@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync running activities from Stryd to Notion Training Sessions database.
+"""Sync running activities from Stryd to SQLite Training Sessions database.
 
 Stryd provides power-based running metrics (watts, RSS, ground contact time, etc.)
 that complement Garmin's distance/HR data. This script:
@@ -10,7 +10,6 @@ that complement Garmin's distance/HR data. This script:
 """
 
 import argparse
-import json
 import logging
 import os
 from datetime import UTC, date, datetime, timedelta
@@ -21,7 +20,7 @@ from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from scripts.notion_client import ConfigurationError, NotionClient
+from scripts.database import ConfigurationError, Database
 
 STRYD_BASE_URL = "https://www.stryd.com/b"
 STRYD_API_URL = "https://www.stryd.com/b/api/v1"
@@ -151,6 +150,8 @@ def deduplicate_activities(
                 if used[j]:
                     continue
                 dist_b = float(group[j].get("distance", 0) or 0)
+                if abs(a["timestamp"] - group[j]["timestamp"]) > MATCH_WINDOW_SECONDS:
+                    continue
                 if _distances_similar(dist_a, dist_b, distance_threshold):
                     cluster.append(group[j])
                     used[j] = True
@@ -226,7 +227,7 @@ def extract_rpe(activity: dict[str, Any]) -> int | None:
 
 
 def extract_feel(activity: dict[str, Any]) -> str | None:
-    """Extract the 'feel' field and map to Notion Feeling select values.
+    """Extract the 'feel' field and map to dashboard feeling values.
 
     Stryd values: great, good, normal, ok, bad, terrible.
     Falls back to RPE-based mapping if feel is not set.
@@ -266,21 +267,21 @@ def _safe_round(val: float | int | str | None, decimals: int) -> float | None:
 
 
 # ---------------------------------------------------------------------------
-# Notion property builders (pure functions)
+# SQLite property builders (pure functions)
 # ---------------------------------------------------------------------------
 
 
-STRYD_METRIC_TO_NOTION: dict[str, str] = {
-    "power": "Power (W)",
-    "rss": "RSS",
-    "ftp": "Critical Power (W)",
-    "cadence": "Cadence (spm)",
-    "stride_length": "Stride Length (m)",
-    "ground_contact": "Ground Contact (ms)",
-    "vertical_oscillation": "Vertical Oscillation (cm)",
-    "leg_spring_stiffness": "Leg Spring Stiffness",
-    "temperature": "Temperature (C)",
-    "wind_speed": "Wind Speed",
+METRIC_COLUMNS: dict[str, str] = {
+    "power": "power_w",
+    "rss": "rss",
+    "ftp": "critical_power_w",
+    "cadence": "cadence_spm",
+    "stride_length": "stride_length_m",
+    "ground_contact": "ground_contact_ms",
+    "vertical_oscillation": "vertical_oscillation_cm",
+    "leg_spring_stiffness": "leg_spring_stiffness",
+    "temperature": "temperature_c",
+    "wind_speed": "wind_speed",
 }
 
 
@@ -289,18 +290,18 @@ def build_stryd_update_properties(
     rpe: int | None = None,
     feel: str | None = None,
 ) -> dict[str, Any]:
-    """Build Notion properties dict for updating an existing page with Stryd data."""
+    """Build SQLite properties dict for updating an existing run with Stryd data."""
     props: dict[str, Any] = {}
 
-    for key, notion_prop in STRYD_METRIC_TO_NOTION.items():
+    for key, column in METRIC_COLUMNS.items():
         val = metrics.get(key)
         if val is not None:
-            props[notion_prop] = {"number": val}
+            props[column] = val
 
     if rpe is not None:
-        props["RPE"] = {"number": rpe}
+        props["rpe"] = rpe
     if feel is not None:
-        props["Feeling"] = {"select": {"name": feel}}
+        props["feeling"] = feel
 
     return props
 
@@ -311,34 +312,34 @@ def build_stryd_create_properties(
     rpe: int | None = None,
     feel: str | None = None,
 ) -> dict[str, Any]:
-    """Build full Notion properties for a new Stryd-only Training Session entry."""
+    """Build full SQLite properties for a new Stryd-only Training Session entry."""
     ts = extract_timestamp(activity)
     date_str = ts.date().isoformat()
     external_id = f"stryd-{activity.get('timestamp', '')}"
     name = activity.get("name") or "Stryd Run"
 
     props: dict[str, Any] = {
-        "Name": {"title": [{"text": {"content": name}}]},
-        "Date": {"date": {"start": date_str}},
-        "Training Type": {"select": {"name": "Running"}},
-        "Source": {"select": {"name": "Stryd"}},
-        "External ID": {"rich_text": [{"text": {"content": external_id}}]},
+        "name": name,
+        "date": date_str,
+        "training_type": "Running",
+        "source": "Stryd",
+        "external_id": external_id,
     }
 
     # Duration from moving_time (seconds → minutes)
     moving_time = activity.get("moving_time", 0)
     if moving_time and moving_time > 0:
-        props["Duration (min)"] = {"number": round(moving_time / 60)}
+        props["duration_min"] = round(moving_time / 60)
 
     # Distance (meters → km)
     distance = activity.get("distance", 0)
     if distance and distance > 0:
-        props["Distance (km)"] = {"number": round(distance / 1000, 2)}
+        props["distance_km"] = round(distance / 1000, 2)
 
     # Heart rate from Stryd (comes from the watch via Stryd)
     avg_hr = activity.get("average_heart_rate")
     if avg_hr and int(avg_hr) > 0:
-        props["Avg Heart Rate"] = {"number": int(avg_hr)}
+        props["avg_hr"] = int(avg_hr)
 
     # Notes with elevation and surface info
     notes_parts: list[str] = []
@@ -352,9 +353,7 @@ def build_stryd_create_properties(
     if run_type:
         notes_parts.append(f"Type: {run_type}")
     if notes_parts:
-        props["Notes"] = {
-            "rich_text": [{"text": {"content": " | ".join(notes_parts)}}]
-        }
+        props["notes"] = " | ".join(notes_parts)
 
     # Merge power metrics + RPE + feel
     update_props = build_stryd_update_properties(metrics, rpe, feel)
@@ -364,69 +363,12 @@ def build_stryd_create_properties(
 
 
 # ---------------------------------------------------------------------------
-# Matching logic
-# ---------------------------------------------------------------------------
-
-
-def find_existing_match(
-    notion: NotionClient,
-    activity_time: datetime,
-    db_id: str,
-    stryd_distance_m: float = 0,
-) -> str | None:
-    """Find an existing Running entry that matches the Stryd activity by date.
-
-    Searches for any Running entry (regardless of source) on the same date.
-    This prevents duplicates when a Stryd standalone entry already exists.
-    When multiple matches exist, picks the one with closest distance.
-    Returns the Notion page ID if found, None otherwise.
-    """
-    target_date = activity_time.date().isoformat()
-
-    results = notion.query_database(
-        db_id,
-        filter_obj={
-            "and": [
-                {"property": "Date", "date": {"equals": target_date}},
-                {"property": "Training Type", "select": {"equals": "Running"}},
-            ]
-        },
-    )
-
-    if not results:
-        return None
-
-    if len(results) == 1:
-        page_id: str = results[0]["id"]
-        return page_id
-
-    # Multiple running entries — pick closest distance match
-    stryd_km = stryd_distance_m / 1000.0 if stryd_distance_m > 0 else 0
-    best_page_id: str = results[0]["id"]
-    best_diff = float("inf")
-    for page in results:
-        dist_prop = page.get("properties", {}).get("Distance (km)", {})
-        page_dist = dist_prop.get("number") if dist_prop else None
-        if page_dist is not None and stryd_km > 0:
-            diff = abs(page_dist - stryd_km)
-            if diff < best_diff:
-                best_diff = diff
-                best_page_id = page["id"]
-    logger.info(
-        "Multiple running entries on %s, matched closest distance (diff=%.2fkm)",
-        target_date,
-        best_diff if best_diff != float("inf") else 0,
-    )
-    return best_page_id
-
-
-# ---------------------------------------------------------------------------
 # Sync orchestration
 # ---------------------------------------------------------------------------
 
 
 def sync_activities(
-    notion: NotionClient,
+    db: Database,
     stryd_session: requests.Session,
     token: str,
     start_date: date,
@@ -434,7 +376,7 @@ def sync_activities(
     user_id: str = "",
     debug: bool = False,
 ) -> tuple[int, int, int]:
-    """Sync Stryd activities to Notion.
+    """Sync Stryd activities to SQLite.
 
     Returns (updated, created, skipped) counts.
     """
@@ -444,20 +386,13 @@ def sync_activities(
     # Deduplicate before syncing (Stryd often returns Garmin-synced + native entries)
     deduped = deduplicate_activities(activities)
     if len(deduped) < len(activities):
-        logger.info(
-            "Deduplicated %d → %d activities", len(activities), len(deduped)
-        )
+        logger.info("Deduplicated %d → %d activities", len(activities), len(deduped))
     activities = deduped
 
     if debug and activities:
-        logger.info(
-            "DEBUG — Raw first activity JSON:\n%s",
-            json.dumps(activities[0], indent=2, default=str),
-        )
         # Log all keys to discover RPE and other fields
         logger.info("DEBUG — Activity keys: %s", list(activities[0].keys()))
 
-    db_id = notion.get_db_id()
     updated = 0
     created = 0
     skipped = 0
@@ -467,7 +402,7 @@ def sync_activities(
         external_id = f"stryd-{activity.get('timestamp', '')}"
 
         # Skip if already synced
-        if notion.check_existing(external_id):
+        if db.exists(external_id):
             logger.debug("Skipping stryd activity at %s (already synced)", ts)
             skipped += 1
             continue
@@ -475,12 +410,6 @@ def sync_activities(
         metrics = extract_power_metrics(activity)
         rpe = extract_rpe(activity)
         feel = extract_feel(activity)
-
-        if debug:
-            logger.info(
-                "DEBUG — Metrics for %s: %s, RPE: %s, Feel: %s",
-                ts, metrics, rpe, feel,
-            )
 
         # Skip activities with no real power data (near-zero entries)
         if metrics.get("power") is None:
@@ -490,21 +419,17 @@ def sync_activities(
 
         # Try to find an existing running entry to enrich
         distance_m = float(activity.get("distance", 0) or 0)
-        match_page_id = find_existing_match(notion, ts, db_id, distance_m)
-
-        if match_page_id:
-            update_props = build_stryd_update_properties(metrics, rpe, feel)
-            if update_props:
-                notion.update_page(match_page_id, update_props)
-                logger.info("Updated existing entry for %s with Stryd data", ts.date())
-                updated += 1
-            else:
-                logger.info("No Stryd metrics to add for %s", ts.date())
-                skipped += 1
+        update_props = build_stryd_update_properties(metrics, rpe, feel)
+        if db.enrich_run(
+            ts.date().isoformat(), distance_m / 1000, external_id, update_props, int(ts.timestamp())
+        ):
+            logger.info("Updated existing entry for %s with Stryd data", ts.date())
+            updated += 1
         else:
             # No Garmin match — create a Stryd-only entry
             props = build_stryd_create_properties(activity, metrics, rpe, feel)
-            notion.create_page(props)
+            props["started_at"] = int(ts.timestamp())
+            db.insert(props)
             logger.info("Created Stryd-only entry for %s", ts.date())
             created += 1
 
@@ -521,16 +446,12 @@ def get_stryd_credentials() -> tuple[str, str]:
     email = os.environ.get("STRYD_EMAIL")
     password = os.environ.get("STRYD_PASSWORD")
     if not email or not password:
-        raise ConfigurationError(
-            "STRYD_EMAIL and STRYD_PASSWORD environment variables must be set"
-        )
+        raise ConfigurationError("STRYD_EMAIL and STRYD_PASSWORD environment variables must be set")
     return email, password
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Sync Stryd running data to Notion"
-    )
+    parser = argparse.ArgumentParser(description="Sync Stryd running data to SQLite")
     parser.add_argument(
         "--since",
         type=date.fromisoformat,
@@ -544,7 +465,7 @@ def main() -> None:
     parser.add_argument(
         "--debug",
         action="store_true",
-        help="Dump raw Stryd API responses to log (discover RPE fields)",
+        help="Show Stryd field names only",
     )
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose logging")
     args = parser.parse_args()
@@ -557,7 +478,7 @@ def main() -> None:
     load_dotenv()
 
     try:
-        notion = NotionClient()
+        db = Database()
         email, password = get_stryd_credentials()
     except ConfigurationError as exc:
         logger.error("%s", exc)
@@ -579,12 +500,15 @@ def main() -> None:
 
     logger.info("Syncing Stryd data from %s to %s", start_date, end_date)
     updated, created, skipped = sync_activities(
-        notion, stryd_session, token, start_date, end_date,
-        user_id=user_id, debug=args.debug,
+        db,
+        stryd_session,
+        token,
+        start_date,
+        end_date,
+        user_id=user_id,
+        debug=args.debug,
     )
-    logger.info(
-        "Done: %d updated, %d created, %d skipped", updated, created, skipped
-    )
+    logger.info("Done: %d updated, %d created, %d skipped", updated, created, skipped)
 
 
 if __name__ == "__main__":

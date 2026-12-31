@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Sync activities, sleep, and steps from Garmin Connect to Notion."""
+"""Sync activities, sleep, and steps from Garmin Connect to SQLite."""
 
 import argparse
 import logging
 import os
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from garminconnect import Garmin
+from garminconnect import Garmin  # type: ignore[import-untyped]
 
-from scripts.notion_client import ConfigurationError, NotionClient
+from scripts.database import ConfigurationError, Database
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,7 @@ def get_garmin_client() -> Garmin:
 
 def sync_activities(
     client: Garmin,
-    notion: NotionClient,
+    db: Database,
     target_date: date,
 ) -> int:
     """Sync Garmin activities for a given date."""
@@ -105,11 +105,7 @@ def sync_activities(
         activity_id = str(activity.get("activityId", ""))
         external_id = f"garmin-{activity_id}"
 
-        if notion.check_existing(external_id):
-            logger.info(
-                "Skipping activity %s (already exists)",
-                activity.get("activityName"),
-            )
+        if db.exists(external_id):
             continue
 
         duration_min = round(activity.get("duration", 0) / 60)
@@ -117,31 +113,16 @@ def sync_activities(
         avg_hr = activity.get("averageHR")
         activity_type: str = activity.get("activityType", {}).get("typeKey", "other")
 
-        properties: dict[str, Any] = {
-            "Name": {
-                "title": [
-                    {
-                        "text": {
-                            "content": activity.get(
-                                "activityName", "Garmin Activity"
-                            )
-                        }
-                    }
-                ]
-            },
-            "Date": {"date": {"start": target_date.isoformat()}},
-            "Training Type": {
-                "select": {"name": garmin_type_to_training_type(activity_type)}
-            },
-            "Duration (min)": {"number": duration_min},
-            "Source": {"select": {"name": "Garmin"}},
-            "External ID": {"rich_text": [{"text": {"content": external_id}}]},
+        properties = {
+            "external_id": external_id,
+            "name": activity.get("activityName", "Garmin Activity"),
+            "date": target_date.isoformat(),
+            "source": "Garmin",
+            "training_type": garmin_type_to_training_type(activity_type),
+            "duration_min": duration_min,
+            "distance_km": distance_km if distance_km > 0 else None,
+            "avg_hr": int(avg_hr) if avg_hr else None,
         }
-
-        if distance_km > 0:
-            properties["Distance (km)"] = {"number": distance_km}
-        if avg_hr:
-            properties["Avg Heart Rate"] = {"number": int(avg_hr)}
 
         notes_parts: list[str] = []
         calories = activity.get("calories")
@@ -151,12 +132,13 @@ def sync_activities(
         if max_hr:
             notes_parts.append(f"Max HR: {max_hr}")
         if notes_parts:
-            properties["Notes"] = {
-                "rich_text": [{"text": {"content": " | ".join(notes_parts)}}]
-            }
+            properties["notes"] = " | ".join(notes_parts)
 
-        notion.create_page(properties)
-        logger.info("Synced activity: %s", activity.get("activityName"))
+        if start := activity.get("startTimeGMT"):
+            properties["started_at"] = int(
+                datetime.fromisoformat(start).replace(tzinfo=UTC).timestamp()
+            )
+        db.add_garmin(properties)
         synced += 1
 
     return synced
@@ -196,8 +178,8 @@ def extract_steps(steps_data: list[dict[str, Any]] | None) -> int | None:
     """Extract total steps from Garmin steps data."""
     if not steps_data:
         return None
-    total = sum(entry.get("steps", 0) for entry in steps_data)
-    return total if total > 0 else None
+    values = [int(entry["steps"]) for entry in steps_data if entry.get("steps") is not None]
+    return sum(values) if values else None
 
 
 def extract_resting_hr(rhr_data: dict[str, Any] | None) -> int | None:
@@ -217,9 +199,7 @@ def extract_body_battery(
     if not battery_data:
         return None
     charged = [
-        entry.get("charged", 0)
-        for entry in battery_data
-        if entry.get("charged") is not None
+        entry.get("charged", 0) for entry in battery_data if entry.get("charged") is not None
     ]
     return max(charged) if charged else None
 
@@ -237,53 +217,21 @@ def build_health_properties(
     resting_hr: int | None,
     body_battery: int | None,
 ) -> dict[str, Any]:
-    """Build Notion page properties for a Health Status Log entry."""
-    date_str = target_date.isoformat()
-    external_id = f"garmin-health-{date_str}"
-
-    properties: dict[str, Any] = {
-        "Date Label": {
-            "title": [{"text": {"content": f"Health Log — {date_str}"}}]
-        },
-        "Date": {"date": {"start": date_str}},
-        "External ID": {"rich_text": [{"text": {"content": external_id}}]},
+    row = {
+        "external_id": f"garmin-health-{target_date}",
+        "date": target_date.isoformat(),
+        "date_label": f"Health Log — {target_date}",
+        "sleep_hours": sleep_hours,
+        "sleep_quality": sleep_quality,
+        "steps": steps,
+        "resting_hr": resting_hr,
+        "body_battery": body_battery,
     }
-
-    if sleep_hours is not None:
-        properties["Sleep Duration (h)"] = {"number": sleep_hours}
-    if sleep_quality is not None:
-        properties["Sleep Quality"] = {"select": {"name": sleep_quality}}
-    if steps is not None:
-        properties["Steps"] = {"number": steps}
-    if resting_hr is not None:
-        properties["Resting HR"] = {"number": resting_hr}
-    if body_battery is not None:
-        properties["Body Battery"] = {"number": body_battery}
-
-    return properties
+    return {key: value for key, value in row.items() if value is not None}
 
 
-# ---------------------------------------------------------------------------
-# Health sync
-# ---------------------------------------------------------------------------
-
-
-def sync_sleep_and_steps(
-    client: Garmin, notion: NotionClient, target_date: date
-) -> None:
+def sync_sleep_and_steps(client: Garmin, db: Database, target_date: date) -> None:
     """Fetch health data from Garmin and create a Health Status Log entry."""
-    health_db_id = os.environ.get("NOTION_HEALTH_DB_ID")
-    if not health_db_id:
-        logger.warning(
-            "NOTION_HEALTH_DB_ID not set — skipping health data sync"
-        )
-        return
-
-    external_id = f"garmin-health-{target_date.isoformat()}"
-    if notion.check_existing_in_db(health_db_id, external_id):
-        logger.info("Health log for %s already exists, skipping", target_date)
-        return
-
     # Fetch each endpoint independently
     sleep_data: dict[str, Any] | None = None
     try:
@@ -315,21 +263,13 @@ def sync_sleep_and_steps(
     resting_hr = extract_resting_hr(rhr_data)
     body_battery = extract_body_battery(battery_data)
 
-    logger.info(
-        "Date %s: Sleep=%.1fh (%s), Steps=%s, RHR=%s, Battery=%s",
-        target_date,
-        sleep_hours or 0,
-        sleep_quality or "N/A",
-        steps or "N/A",
-        resting_hr or "N/A",
-        body_battery or "N/A",
-    )
-
     properties = build_health_properties(
         target_date, sleep_hours, sleep_quality, steps, resting_hr, body_battery
     )
-    notion.create_page_in_db(health_db_id, properties)
-    logger.info("Created health log for %s", target_date)
+    if any(v is not None for v in (sleep_hours, sleep_quality, steps, resting_hr, body_battery)):
+        db.fill_health(properties)
+    else:
+        logger.warning("No Garmin health measurements for %s", target_date)
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +278,7 @@ def sync_sleep_and_steps(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sync Garmin data to Notion")
+    parser = argparse.ArgumentParser(description="Sync Garmin data to SQLite")
     parser.add_argument(
         "--date",
         type=date.fromisoformat,
@@ -360,7 +300,7 @@ def main() -> None:
     load_dotenv()
 
     try:
-        notion = NotionClient()
+        db = Database()
         client = get_garmin_client()
     except ConfigurationError as exc:
         logger.error("%s", exc)
@@ -378,8 +318,8 @@ def main() -> None:
     while current <= end_date:
         logger.info("--- %s ---", current)
         try:
-            synced = sync_activities(client, notion, current)
-            sync_sleep_and_steps(client, notion, current)
+            synced = sync_activities(client, db, current)
+            sync_sleep_and_steps(client, db, current)
             total_synced += synced
         except Exception as exc:
             logger.error("Failed to sync %s: %s", current, exc)

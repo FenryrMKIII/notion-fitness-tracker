@@ -162,7 +162,7 @@ class TestExtractSteps:
 
     def test_zero_steps(self) -> None:
         data = [{"steps": 0}]
-        assert extract_steps(data) is None
+        assert extract_steps(data) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -218,14 +218,14 @@ class TestBuildHealthProperties:
             resting_hr=55,
             body_battery=80,
         )
-        assert props["Date Label"]["title"][0]["text"]["content"] == "Health Log — 2026-02-07"
-        assert props["Date"]["date"]["start"] == "2026-02-07"
-        assert props["External ID"]["rich_text"][0]["text"]["content"] == "garmin-health-2026-02-07"
-        assert props["Sleep Duration (h)"]["number"] == 7.5
-        assert props["Sleep Quality"]["select"]["name"] == "GOOD"
-        assert props["Steps"]["number"] == 9200
-        assert props["Resting HR"]["number"] == 55
-        assert props["Body Battery"]["number"] == 80
+        assert props["date_label"] == "Health Log — 2026-02-07"
+        assert props["date"] == "2026-02-07"
+        assert props["external_id"] == "garmin-health-2026-02-07"
+        assert props["sleep_hours"] == 7.5
+        assert props["sleep_quality"] == "GOOD"
+        assert props["steps"] == 9200
+        assert props["resting_hr"] == 55
+        assert props["body_battery"] == 80
 
     def test_some_none(self) -> None:
         props = build_health_properties(
@@ -236,11 +236,11 @@ class TestBuildHealthProperties:
             resting_hr=55,
             body_battery=None,
         )
-        assert "Sleep Duration (h)" in props
-        assert "Sleep Quality" not in props
-        assert "Steps" not in props
-        assert "Resting HR" in props
-        assert "Body Battery" not in props
+        assert "sleep_hours" in props
+        assert "sleep_quality" not in props
+        assert "steps" not in props
+        assert "resting_hr" in props
+        assert "body_battery" not in props
 
     def test_external_id_format(self) -> None:
         props = build_health_properties(
@@ -251,5 +251,5 @@ class TestBuildHealthProperties:
             resting_hr=None,
             body_battery=None,
         )
-        ext_id = props["External ID"]["rich_text"][0]["text"]["content"]
+        ext_id = props["external_id"]
         assert ext_id == "garmin-health-2026-01-15"

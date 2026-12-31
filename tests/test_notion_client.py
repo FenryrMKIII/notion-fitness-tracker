@@ -1,8 +1,8 @@
-"""Tests for scripts.notion_client."""
+"""Tests for scripts.import_notion."""
 
 import pytest
 
-from scripts.notion_client import ConfigurationError, NotionClient
+from scripts.import_notion import ConfigurationError, NotionClient
 
 
 class TestConfigurationError:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate JSON data for the GitHub Pages fitness dashboard.
 
-Fetches training and health data from Notion, computes weekly aggregates
+Fetches training and health data from SQLite, computes weekly aggregates
 and rolling ACWR, then writes a data.json file consumed by the static site.
 """
 
@@ -15,16 +15,13 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from scripts.notion_client import ConfigurationError, NotionClient
+from scripts.database import Database
 from scripts.update_dashboard import (
-    DashboardConfig,
     RunningPeriod,
     calculate_health_week,
     calculate_running_period,
     calculate_training_load,
     calculate_training_week,
-    fetch_health_data,
-    fetch_training_data,
     get_period_boundaries,
     group_by_period,
 )
@@ -76,7 +73,7 @@ def build_charts_data(
     health_records: list[dict[str, Any]],
     today: date,
 ) -> dict[str, Any]:
-    """Pure function: raw Notion records -> complete data.json structure."""
+    """Pure function: raw SQLite records -> complete data.json structure."""
     # Determine date range
     all_dates: list[date] = []
     for r in training_records:
@@ -263,26 +260,6 @@ def main() -> None:
 
     load_dotenv()
 
-    training_db_id = os.environ.get("NOTION_TRAINING_DB_ID")
-    health_db_id = os.environ.get("NOTION_HEALTH_DB_ID")
-
-    missing: list[str] = []
-    if not training_db_id:
-        missing.append("NOTION_TRAINING_DB_ID")
-    if not health_db_id:
-        missing.append("NOTION_HEALTH_DB_ID")
-    if not os.environ.get("NOTION_API_KEY"):
-        missing.append("NOTION_API_KEY")
-    if missing:
-        logger.error("Missing required environment variables: %s", ", ".join(missing))
-        raise SystemExit(1)
-
-    config = DashboardConfig(
-        training_db_id=training_db_id,  # type: ignore[arg-type]
-        health_db_id=health_db_id,  # type: ignore[arg-type]
-        dashboard_page_id="",  # unused by fetch functions
-    )
-
     today = date.today()
 
     # Fetch up to 2 years of data
@@ -291,14 +268,10 @@ def main() -> None:
 
     logger.info("Fetching data from %s to %s", earliest_date, today)
 
-    try:
-        client = NotionClient()
-    except ConfigurationError as exc:
-        logger.error("%s", exc)
-        raise SystemExit(1) from exc
-
-    training_records = fetch_training_data(client, config, earliest_date)
-    health_records = fetch_health_data(client, config, earliest_date)
+    db = Database(readonly=True)
+    training_records = db.records("sessions", earliest_date.isoformat())
+    health_records = db.records("health", earliest_date.isoformat())
+    db.conn.close()
 
     logger.info(
         "Fetched %d training records, %d health records",

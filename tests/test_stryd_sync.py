@@ -185,8 +185,8 @@ class TestExtractFeel:
         assert extract_feel(SAMPLE_ACTIVITY) == "Good"
 
     def test_all_mapping_keys(self) -> None:
-        for stryd_val, notion_val in FEEL_MAPPING.items():
-            assert extract_feel({"feel": stryd_val}) == notion_val
+        for stryd_val, feeling in FEEL_MAPPING.items():
+            assert extract_feel({"feel": stryd_val}) == feeling
 
     def test_rpe_does_not_affect_feel(self) -> None:
         """RPE and Feeling are independent — RPE never maps to Feeling."""
@@ -253,16 +253,16 @@ class TestBuildStrydUpdateProperties:
     def test_all_metrics(self) -> None:
         metrics = extract_power_metrics(SAMPLE_ACTIVITY)
         props = build_stryd_update_properties(metrics)
-        assert props["Power (W)"]["number"] == 230.0
-        assert props["RSS"]["number"] == 78.3
-        assert props["Critical Power (W)"]["number"] == 245.5
-        assert props["Cadence (spm)"]["number"] == 178
-        assert props["Stride Length (m)"]["number"] == 1.15
-        assert props["Ground Contact (ms)"]["number"] == 235.5
-        assert props["Vertical Oscillation (cm)"]["number"] == 8.2
-        assert props["Leg Spring Stiffness"]["number"] == 10.3
-        assert props["Temperature (C)"]["number"] == 12.5
-        assert props["Wind Speed"]["number"] == 15.3
+        assert props["power_w"] == 230.0
+        assert props["rss"] == 78.3
+        assert props["critical_power_w"] == 245.5
+        assert props["cadence_spm"] == 178
+        assert props["stride_length_m"] == 1.15
+        assert props["ground_contact_ms"] == 235.5
+        assert props["vertical_oscillation_cm"] == 8.2
+        assert props["leg_spring_stiffness"] == 10.3
+        assert props["temperature_c"] == 12.5
+        assert props["wind_speed"] == 15.3
 
     def test_empty_metrics(self) -> None:
         metrics = extract_power_metrics({})
@@ -272,30 +272,30 @@ class TestBuildStrydUpdateProperties:
     def test_with_rpe(self) -> None:
         metrics = {"power": 230.0}
         props = build_stryd_update_properties(metrics, rpe=7)
-        assert props["Power (W)"]["number"] == 230.0
-        assert props["RPE"]["number"] == 7
+        assert props["power_w"] == 230.0
+        assert props["rpe"] == 7
 
     def test_with_feel(self) -> None:
         metrics = {"power": 230.0}
         props = build_stryd_update_properties(metrics, feel="Good")
-        assert props["Feeling"]["select"]["name"] == "Good"
+        assert props["feeling"] == "Good"
 
     def test_none_rpe_excluded(self) -> None:
         metrics = {"power": 230.0}
         props = build_stryd_update_properties(metrics, rpe=None)
-        assert "RPE" not in props
+        assert "rpe" not in props
 
     def test_none_feel_excluded(self) -> None:
         metrics = {"power": 230.0}
         props = build_stryd_update_properties(metrics, feel=None)
-        assert "Feeling" not in props
+        assert "feeling" not in props
 
     def test_partial_metrics(self) -> None:
         metrics = {"power": 200.0, "rss": None, "ftp": 240.0}
         props = build_stryd_update_properties(metrics)
-        assert "Power (W)" in props
-        assert "Critical Power (W)" in props
-        assert "RSS" not in props
+        assert "power_w" in props
+        assert "critical_power_w" in props
+        assert "rss" not in props
 
 
 # ---------------------------------------------------------------------------
@@ -307,20 +307,20 @@ class TestBuildStrydCreateProperties:
     def test_creates_full_entry(self) -> None:
         metrics = extract_power_metrics(SAMPLE_ACTIVITY)
         props = build_stryd_create_properties(SAMPLE_ACTIVITY, metrics)
-        assert props["Name"]["title"][0]["text"]["content"] == "Day 38 - Long Run"
-        assert props["Date"]["date"]["start"] == "2025-02-07"
-        assert props["Training Type"]["select"]["name"] == "Running"
-        assert props["Source"]["select"]["name"] == "Stryd"
-        assert "stryd-" in props["External ID"]["rich_text"][0]["text"]["content"]
-        assert props["Power (W)"]["number"] == 230.0
-        assert props["Duration (min)"]["number"] == 77  # 4642 / 60
-        assert props["Distance (km)"]["number"] == 11.58
-        assert props["Avg Heart Rate"]["number"] == 145
+        assert props["name"] == "Day 38 - Long Run"
+        assert props["date"] == "2025-02-07"
+        assert props["training_type"] == "Running"
+        assert props["source"] == "Stryd"
+        assert "stryd-" in props["external_id"]
+        assert props["power_w"] == 230.0
+        assert props["duration_min"] == 77  # 4642 / 60
+        assert props["distance_km"] == 11.58
+        assert props["avg_hr"] == 145
 
     def test_notes_contain_surface_and_type(self) -> None:
         metrics = {"elevation_gain": 120.5, "power": 200.0}
         props = build_stryd_create_properties(SAMPLE_ACTIVITY, metrics)
-        notes = props["Notes"]["rich_text"][0]["text"]["content"]
+        notes = props["notes"]
         assert "trail" in notes
         assert "long" in notes
         assert "120.5m" in notes
@@ -329,20 +329,20 @@ class TestBuildStrydCreateProperties:
         activity = {**SAMPLE_ACTIVITY, "name": ""}
         metrics = extract_power_metrics(activity)
         props = build_stryd_create_properties(activity, metrics)
-        assert props["Name"]["title"][0]["text"]["content"] == "Stryd Run"
+        assert props["name"] == "Stryd Run"
 
     def test_with_rpe_and_feel(self) -> None:
         metrics = {"power": 200.0, "elevation_gain": None}
         props = build_stryd_create_properties(
             SAMPLE_ACTIVITY, metrics, rpe=8, feel="Great"
         )
-        assert props["RPE"]["number"] == 8
-        assert props["Feeling"]["select"]["name"] == "Great"
+        assert props["rpe"] == 8
+        assert props["feeling"] == "Great"
 
     def test_external_id_format(self) -> None:
         metrics = extract_power_metrics(SAMPLE_ACTIVITY)
         props = build_stryd_create_properties(SAMPLE_ACTIVITY, metrics)
-        ext_id = props["External ID"]["rich_text"][0]["text"]["content"]
+        ext_id = props["external_id"]
         assert ext_id == f"stryd-{SAMPLE_ACTIVITY['timestamp']}"
 
 
@@ -369,7 +369,7 @@ class TestDeduplicateActivities:
         """Two activities on the same date with similar distance — keep the one with HR."""
         ts_base = 1735689600  # 2025-01-01 00:00 UTC
         a1 = _make_activity(ts_base, distance=10000, name="Afternoon Run")
-        a2 = _make_activity(ts_base + 3600, distance=10500, hr=145, name="Workout")
+        a2 = _make_activity(ts_base + 60, distance=10500, hr=145, name="Workout")
         result = deduplicate_activities([a1, a2])
         assert len(result) == 1
         assert result[0]["name"] == "Workout"  # has HR → higher score

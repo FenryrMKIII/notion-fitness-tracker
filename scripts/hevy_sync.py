@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync workouts from Hevy API to Notion Training Sessions database."""
+"""Sync workouts from Hevy API to SQLite Training Sessions database."""
 
 import argparse
 import logging
@@ -12,10 +12,9 @@ from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from scripts.notion_client import ConfigurationError, NotionClient
+from scripts.database import ConfigurationError, Database
 
 HEVY_API_URL = "https://api.hevyapp.com/v1"
-NOTION_RICH_TEXT_MAX_LENGTH = 2000
 
 logger = logging.getLogger(__name__)
 
@@ -114,43 +113,25 @@ def calculate_duration_min(start_time: str, end_time: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Notion sync
+# SQLite sync
 # ---------------------------------------------------------------------------
 
 
-def create_notion_entry(
-    notion: NotionClient,
-    workout: dict[str, Any],
-) -> dict[str, Any]:
-    """Create a Training Sessions entry in Notion for a Hevy workout."""
+def build_workout(workout: dict[str, Any]) -> dict[str, Any]:
     exercises: list[dict[str, Any]] = workout.get("exercises", [])
     start_time: str = workout.get("start_time", "")
     end_time: str = workout.get("end_time", "")
     date_str = start_time[:10]
 
-    properties: dict[str, Any] = {
-        "Name": {
-            "title": [{"text": {"content": workout.get("title", "Hevy Workout")}}]
-        },
-        "Date": {"date": {"start": date_str}},
-        "Training Type": {"select": {"name": "Gym-Strength"}},
-        "Duration (min)": {"number": min(calculate_duration_min(start_time, end_time), 60)},
-        "Source": {"select": {"name": "Hevy"}},
-        "External ID": {
-            "rich_text": [{"text": {"content": workout.get("id", "")}}]
-        },
-        "Volume (kg)": {"number": calculate_volume(exercises)},
-        "Exercise Details": {
-            "rich_text": [
-                {
-                    "text": {
-                        "content": format_exercise_details(exercises)[
-                            :NOTION_RICH_TEXT_MAX_LENGTH
-                        ]
-                    }
-                }
-            ]
-        },
+    properties = {
+        "external_id": workout["id"],
+        "name": workout.get("title", "Hevy Workout"),
+        "date": date_str,
+        "training_type": "Gym-Strength",
+        "source": "Hevy",
+        "duration_min": min(calculate_duration_min(start_time, end_time), 60),
+        "volume_kg": calculate_volume(exercises),
+        "exercise_details": format_exercise_details(exercises),
     }
 
     notes_parts: list[str] = []
@@ -159,29 +140,18 @@ def create_notion_entry(
             title = ex.get("title", "Unknown Exercise")
             notes_parts.append(f"{title}: {ex['notes']}")
     if notes_parts:
-        properties["Notes"] = {
-            "rich_text": [
-                {
-                    "text": {
-                        "content": " | ".join(notes_parts)[
-                            :NOTION_RICH_TEXT_MAX_LENGTH
-                        ]
-                    }
-                }
-            ]
-        }
-
-    return notion.create_page(properties)
+        properties["notes"] = " | ".join(notes_parts)
+    return properties
 
 
 def sync_workouts(
-    notion: NotionClient,
+    db: Database,
     hevy_session: requests.Session,
     hevy_headers: dict[str, str],
     full: bool = False,
     since: date | None = None,
 ) -> tuple[int, int]:
-    """Sync workouts from Hevy to Notion."""
+    """Sync workouts from Hevy to SQLite."""
     page = 1
     synced = 0
     skipped = 0
@@ -202,17 +172,11 @@ def sync_workouts(
                 logger.info("Reached workouts before %s, stopping", since)
                 return synced, skipped
 
-            if notion.check_existing(workout_id):
-                logger.info(
-                    "Skipping %s (already exists)", workout.get("title", "unknown")
-                )
+            if db.exists(workout_id):
                 skipped += 1
                 continue
 
-            logger.info(
-                "Syncing: %s (%s)", workout.get("title", "unknown"), workout_date
-            )
-            create_notion_entry(notion, workout)
+            db.insert(build_workout(workout))
             synced += 1
 
         if not full or page >= page_count:
@@ -223,7 +187,7 @@ def sync_workouts(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sync Hevy workouts to Notion")
+    parser = argparse.ArgumentParser(description="Sync Hevy workouts to SQLite")
     parser.add_argument(
         "--full",
         action="store_true",
@@ -245,7 +209,7 @@ def main() -> None:
     load_dotenv()
 
     try:
-        notion = NotionClient()
+        db = Database()
         hevy_headers = get_hevy_headers()
     except ConfigurationError as exc:
         logger.error("%s", exc)
@@ -253,9 +217,9 @@ def main() -> None:
 
     hevy_session = _build_hevy_session()
 
-    logger.info("Starting Hevy -> Notion sync")
+    logger.info("Starting Hevy -> SQLite sync")
     synced, skipped = sync_workouts(
-        notion, hevy_session, hevy_headers, full=args.full, since=args.since
+        db, hevy_session, hevy_headers, full=args.full, since=args.since
     )
     logger.info("Done: %d synced, %d skipped", synced, skipped)
 
