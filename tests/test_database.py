@@ -181,3 +181,26 @@ def test_initial_garmin_continues_after_failure(
     assert [call.args[2] for call in sync.call_args_list] == [
         db.first_day + timedelta(days=i) for i in range(30)
     ]
+
+
+def test_daily_summary_and_independent_fallbacks() -> None:
+    db = Database(":memory:")
+    garmin = Mock()
+    garmin.get_sleep_data.return_value = None
+    garmin.get_body_battery.return_value = []
+    garmin.get_user_summary.side_effect = [
+        {"totalSteps": 0, "restingHeartRate": 55},
+        {"totalSteps": 900},
+        RuntimeError("unavailable"),
+    ]
+    garmin.get_heart_rates.return_value = {"restingHeartRate": 60}
+    garmin.get_steps_data.return_value = [{"steps": 200}]
+    for offset in range(3):
+        garmin_sync.sync_sleep_and_steps(garmin, db, db.first_day + timedelta(days=offset))
+    assert [(r["steps"], r["resting_hr"]) for r in db.records("health", "")] == [
+        (0, 55),
+        (900, 60),
+        (200, 60),
+    ]
+    assert garmin.get_steps_data.call_count == 1
+    assert garmin.get_heart_rates.call_count == 2

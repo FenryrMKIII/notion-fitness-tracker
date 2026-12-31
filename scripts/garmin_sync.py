@@ -236,17 +236,29 @@ def sync_sleep_and_steps(client: Garmin, db: Database, target_date: date) -> Non
     except Exception as exc:
         logger.warning("Could not fetch sleep data: %s", type(exc).__name__)
 
-    steps_data: list[dict[str, Any]] | None = None
+    # The daily summary supplies both measurements even when intraday charts fail.
+    day = target_date.isoformat()
+    steps = resting_hr = None
     try:
-        steps_data = client.get_steps_data(target_date.isoformat())
+        summary = client.get_user_summary(day)
+        if isinstance(summary, dict):
+            resting_hr = extract_resting_hr(summary)
+            if summary.get("totalSteps") is not None:
+                steps = int(summary["totalSteps"])
     except Exception as exc:
-        logger.warning("Could not fetch steps data: %s", type(exc).__name__)
+        logger.warning("Could not fetch daily summary: %s", type(exc).__name__)
 
-    rhr_data: dict[str, Any] | None = None
-    try:
-        rhr_data = client.get_heart_rates(target_date.isoformat())
-    except Exception as exc:
-        logger.warning("Could not fetch resting HR data: %s", type(exc).__name__)
+    if steps is None:
+        try:
+            steps = extract_steps(client.get_steps_data(day))
+        except Exception as exc:
+            logger.warning("Could not fetch steps data: %s", type(exc).__name__)
+
+    if resting_hr is None:
+        try:
+            resting_hr = extract_resting_hr(client.get_heart_rates(day))
+        except Exception as exc:
+            logger.warning("Could not fetch resting HR data: %s", type(exc).__name__)
 
     battery_data: list[dict[str, Any]] | None = None
     try:
@@ -256,8 +268,6 @@ def sync_sleep_and_steps(client: Garmin, db: Database, target_date: date) -> Non
 
     # Extract values
     sleep_hours, sleep_quality = extract_sleep_data(sleep_data)
-    steps = extract_steps(steps_data)
-    resting_hr = extract_resting_hr(rhr_data)
     body_battery = extract_body_battery(battery_data)
 
     properties = build_health_properties(
