@@ -11,20 +11,17 @@
 3. Ensure Actions can write the `fitness-data` branch and set Pages to
    **GitHub Actions**. Once the workflows are on the default branch, run
    **Actions → Initialize Fitness Database** once, before running any sync.
-   Leave **Import existing Notion history** enabled to copy both databases
-   using the existing `NOTION_API_KEY`, `NOTION_TRAINING_DB_ID` and
-   `NOTION_HEALTH_DB_ID` secrets. Disable it for a fresh empty database.
-   Initialization cannot overwrite an existing data branch.
-4. Check imported counts and skipped IDs in the logs. The import uses
-   each page's external ID, falling back to the page ID for manual entries.
-   Duplicate IDs keep the first record. Undated entries stop the import.
-   Weekly metrics are recalculated. Page bodies and custom columns are excluded.
-5. Run **Running Sync** and **Hevy Sync**. Check **Deploy Charts Dashboard**
-   and verify the charts before retiring the three legacy secrets or disabling
-   the old Zapier connection. Keep the original data until verified.
+   It saves the previous 30 complete UTC days of Garmin activities and
+   health measurements, Stryd runs and Hevy workouts. If one provider
+   fails, the others still run. Fix the issue and rerun initialization
+   to fill gaps in the same window. No Notion secrets are used.
+4. Enable **Deploy Charts Dashboard**, **Running Sync** and **Hevy Sync**
+   if disabled. Check the dashboard after initialization. Trigger a manual
+   deployment if it was disabled when initialization finished.
+5. The previous database and Zapier integration are independent of this
+   tracker. Removing them will not affect future syncs. Any manual history
+   there will be lost if the original database is deleted without a backup.
 
-For a local import, put the three temporary Notion settings in `.env`, run
-`uv run python -m scripts.import_notion` and remove them after validation.
 For a local copy of the Actions database, start in a clean checkout without
 a local database and run the following. GPG will prompt for the saved key.
 

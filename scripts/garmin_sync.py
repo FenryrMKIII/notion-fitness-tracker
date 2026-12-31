@@ -2,8 +2,11 @@
 """Sync activities, sleep, and steps from Garmin Connect to SQLite."""
 
 import argparse
+import base64
+import io
 import logging
 import os
+import tarfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -62,11 +65,24 @@ def get_garmin_client() -> Garmin:
     token_dir = Path(GARMIN_TOKEN_DIR)
     client = Garmin(email, password)
 
+    # CI receives a base64-encoded archive from refresh_garmin_tokens.py.
+    # Only materialize the two OAuth files. Never publish them to the Actions cache.
+    if encoded := os.environ.pop("GARMIN_TOKENS", None):
+        token_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(encoded)), mode="r:gz") as archive:
+            for name in ("oauth1_token.json", "oauth2_token.json"):
+                member = archive.getmember(name)
+                if not member.isfile():
+                    raise ConfigurationError("Invalid Garmin token archive")
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise ConfigurationError("Missing Garmin token file")
+                (token_dir / name).write_bytes(stream.read())
+
     # Try resuming from cached tokens first
     if token_dir.is_dir():
         try:
-            client.garth.load(str(token_dir))
-            client.display_name = client.get_full_name()
+            client.login(str(token_dir))
             # Re-save tokens so refreshed access tokens are persisted
             client.garth.dump(str(token_dir))
             logger.info("Resumed Garmin session from cached tokens")
@@ -237,25 +253,25 @@ def sync_sleep_and_steps(client: Garmin, db: Database, target_date: date) -> Non
     try:
         sleep_data = client.get_sleep_data(target_date.isoformat())
     except Exception as exc:
-        logger.warning("Could not fetch sleep data: %s", exc)
+        logger.warning("Could not fetch sleep data: %s", type(exc).__name__)
 
     steps_data: list[dict[str, Any]] | None = None
     try:
         steps_data = client.get_steps_data(target_date.isoformat())
     except Exception as exc:
-        logger.warning("Could not fetch steps data: %s", exc)
+        logger.warning("Could not fetch steps data: %s", type(exc).__name__)
 
     rhr_data: dict[str, Any] | None = None
     try:
         rhr_data = client.get_heart_rates(target_date.isoformat())
     except Exception as exc:
-        logger.warning("Could not fetch resting HR data: %s", exc)
+        logger.warning("Could not fetch resting HR data: %s", type(exc).__name__)
 
     battery_data: list[dict[str, Any]] | None = None
     try:
         battery_data = client.get_body_battery(target_date.isoformat())
     except Exception as exc:
-        logger.warning("Could not fetch body battery data: %s", exc)
+        logger.warning("Could not fetch body battery data: %s", type(exc).__name__)
 
     # Extract values
     sleep_hours, sleep_quality = extract_sleep_data(sleep_data)
@@ -290,6 +306,7 @@ def main() -> None:
         help="Number of days to sync (counting back from --date or yesterday).",
     )
     parser.add_argument("--verbose", "-v", action="store_true")
+    parser.add_argument("--initial", action="store_true", help="Sync the first 30 complete days")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -302,13 +319,19 @@ def main() -> None:
     try:
         db = Database()
         client = get_garmin_client()
-    except ConfigurationError as exc:
-        logger.error("%s", exc)
-        raise SystemExit(1) from exc
+    except Exception as exc:
+        logger.error("Garmin setup failed (%s). Check credentials and tokens.", type(exc).__name__)
+        raise SystemExit(1) from None
 
-    end_date: date = args.date if args.date else date.today() - timedelta(days=1)
-    num_days: int = args.days if args.days else 1
-    start_date = end_date - timedelta(days=num_days - 1)
+    if args.initial:
+        start_date = db.first_day
+        end_date = db.initial_end - timedelta(days=1)
+    else:
+        end_date = args.date or datetime.now(UTC).date() - timedelta(days=1)
+        start_date = max(db.first_day, end_date - timedelta(days=(args.days or 1) - 1))
+    if start_date > end_date:
+        parser.error("Requested range ends before tracking starts or has invalid length")
+    num_days = (end_date - start_date).days + 1
 
     logger.info("Syncing Garmin data from %s to %s (%d days)", start_date, end_date, num_days)
 
@@ -322,7 +345,7 @@ def main() -> None:
             sync_sleep_and_steps(client, db, current)
             total_synced += synced
         except Exception as exc:
-            logger.error("Failed to sync %s: %s", current, exc)
+            logger.error("Failed to sync %s: %s", current, type(exc).__name__)
             failed_days.append(current)
         current += timedelta(days=1)
 

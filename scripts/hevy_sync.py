@@ -4,7 +4,7 @@
 import argparse
 import logging
 import os
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import requests
@@ -148,10 +148,11 @@ def sync_workouts(
     db: Database,
     hevy_session: requests.Session,
     hevy_headers: dict[str, str],
-    full: bool = False,
     since: date | None = None,
+    until: date | None = None,
 ) -> tuple[int, int]:
     """Sync workouts from Hevy to SQLite."""
+    since = max(db.first_day, since or datetime.now(UTC).date() - timedelta(days=7))
     page = 1
     synced = 0
     skipped = 0
@@ -168,7 +169,9 @@ def sync_workouts(
             workout_id: str = workout.get("id", "")
             workout_date: str = workout.get("start_time", "")[:10]
 
-            if since and workout_date < since.isoformat():
+            if until and workout_date >= until.isoformat():
+                continue
+            if workout_date < since.isoformat():
                 logger.info("Reached workouts before %s, stopping", since)
                 return synced, skipped
 
@@ -179,7 +182,7 @@ def sync_workouts(
             db.insert(build_workout(workout))
             synced += 1
 
-        if not full or page >= page_count:
+        if page >= page_count:
             break
         page += 1
 
@@ -189,16 +192,12 @@ def sync_workouts(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync Hevy workouts to SQLite")
     parser.add_argument(
-        "--full",
-        action="store_true",
-        help="Sync all workouts (not just latest page)",
-    )
-    parser.add_argument(
         "--since",
         type=date.fromisoformat,
         help="Only sync workouts after this date (YYYY-MM-DD)",
     )
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose logging")
+    parser.add_argument("--initial", action="store_true", help="Sync the first 30 complete days")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -219,7 +218,11 @@ def main() -> None:
 
     logger.info("Starting Hevy -> SQLite sync")
     synced, skipped = sync_workouts(
-        db, hevy_session, hevy_headers, full=args.full, since=args.since
+        db,
+        hevy_session,
+        hevy_headers,
+        since=db.first_day if args.initial else args.since,
+        until=db.initial_end if args.initial else None,
     )
     logger.info("Done: %d synced, %d skipped", synced, skipped)
 

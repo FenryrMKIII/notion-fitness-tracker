@@ -7,10 +7,6 @@ on:
         description: 'Sync activities from this date (YYYY-MM-DD)'
         type: string
         required: false
-      full:
-        description: 'Sync all historical activities'
-        type: boolean
-        default: false
       debug:
         description: 'Show Stryd field names only'
         type: boolean
@@ -33,23 +29,10 @@ jobs:
     environment: prod
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-
-      - name: Validate secrets
-        run: |
-          missing=""
-          [ -z "$STRYD_EMAIL" ] && missing="$missing STRYD_EMAIL"
-          [ -z "$STRYD_PASSWORD" ] && missing="$missing STRYD_PASSWORD"
-          if [ -n "$missing" ]; then
-            echo "::error::Missing required secrets:$missing"
-            exit 1
-          fi
-        env:
-          STRYD_EMAIL: ${{ secrets.STRYD_EMAIL }}
-          STRYD_PASSWORD: ${{ secrets.STRYD_PASSWORD }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
 
@@ -71,12 +54,11 @@ jobs:
           STRYD_PASSWORD: ${{ secrets.STRYD_PASSWORD }}
           INPUT_SINCE: ${{ inputs.since }}
         run: |
-          args=""
-          [ "${{ inputs.full }}" = "true" ] && args="$args --full"
-          [ -n "$INPUT_SINCE" ] && args="$args --since $INPUT_SINCE"
-          [ "${{ inputs.debug }}" = "true" ] && args="$args --debug"
-          [ "${{ inputs.verbose }}" = "true" ] && args="$args --verbose"
-          uv run python -m scripts.stryd_sync $args
+          args=()
+          [ -n "$INPUT_SINCE" ] && args+=(--since "$INPUT_SINCE")
+          [ "${{ inputs.debug }}" = "true" ] && args+=(--debug)
+          [ "${{ inputs.verbose }}" = "true" ] && args+=(--verbose)
+          uv run python -m scripts.stryd_sync "${args[@]}"
 
       - name: Save encrypted SQLite database
         if: "!cancelled() && steps.restore.outcome == 'success'"

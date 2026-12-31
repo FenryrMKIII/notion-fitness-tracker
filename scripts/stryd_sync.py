@@ -87,8 +87,8 @@ def fetch_activities(
 ) -> list[dict[str, Any]]:
     """Fetch activity summaries from Stryd for a date range."""
     headers = {"Authorization": f"Bearer: {token}"}
-    from_ts = int(datetime.combine(start_date, datetime.min.time()).timestamp())
-    to_ts = int(datetime.combine(end_date, datetime.min.time()).timestamp())
+    from_ts = int(datetime.combine(start_date, datetime.min.time(), tzinfo=UTC).timestamp())
+    to_ts = int(datetime.combine(end_date, datetime.min.time(), tzinfo=UTC).timestamp())
     params: dict[str, Any] = {
         "from": from_ts,
         "to": to_ts,
@@ -380,10 +380,14 @@ def sync_activities(
 
     Returns (updated, created, skipped) counts.
     """
+    start_date = max(start_date, db.first_day)
+    if start_date >= end_date:
+        return 0, 0, 0
     activities = fetch_activities(stryd_session, token, start_date, end_date, user_id)
     logger.info("Fetched %d activities from Stryd", len(activities))
 
     # Deduplicate before syncing (Stryd often returns Garmin-synced + native entries)
+    activities = [a for a in activities if start_date <= extract_date(a) < end_date]
     deduped = deduplicate_activities(activities)
     if len(deduped) < len(activities):
         logger.info("Deduplicated %d → %d activities", len(activities), len(deduped))
@@ -458,16 +462,12 @@ def main() -> None:
         help="Sync activities from this date (YYYY-MM-DD). Default: 7 days ago.",
     )
     parser.add_argument(
-        "--full",
-        action="store_true",
-        help="Sync all historical activities",
-    )
-    parser.add_argument(
         "--debug",
         action="store_true",
         help="Show Stryd field names only",
     )
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose logging")
+    parser.add_argument("--initial", action="store_true", help="Sync the first 30 complete days")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -490,13 +490,11 @@ def main() -> None:
     token, user_id = authenticate(stryd_session, email, password)
     logger.info("Stryd authenticated")
 
-    end_date = date.today() + timedelta(days=1)  # include today
-    if args.full:
-        start_date = date(2020, 1, 1)
-    elif args.since:
-        start_date = args.since
-    else:
-        start_date = date.today() - timedelta(days=7)
+    today = datetime.now(UTC).date()
+    end_date = db.initial_end if args.initial else today + timedelta(days=1)
+    start_date = (
+        db.first_day if args.initial else max(db.first_day, args.since or today - timedelta(days=7))
+    )
 
     logger.info("Syncing Stryd data from %s to %s", start_date, end_date)
     updated, created, skipped = sync_activities(

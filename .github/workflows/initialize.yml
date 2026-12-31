@@ -2,11 +2,6 @@ name: Initialize Fitness Database
 
 on:
   workflow_dispatch:
-    inputs:
-      import_history:
-        description: Import existing Notion history before switching to SQLite
-        type: boolean
-        default: true
 
 permissions:
   contents: write
@@ -19,12 +14,12 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     environment: prod
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
 
@@ -34,19 +29,43 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Import history
-        if: inputs.import_history
-        env:
-          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
-          NOTION_TRAINING_DB_ID: ${{ secrets.NOTION_TRAINING_DB_ID }}
-          NOTION_HEALTH_DB_ID: ${{ secrets.NOTION_HEALTH_DB_ID }}
-        run: uv run python -m scripts.import_notion
-
-      - name: Create empty database
-        if: ${{ !inputs.import_history }}
-        run: uv run python -c "from scripts.database import Database; Database().conn.close()"
-
-      - name: Initialize encrypted SQLite database
+      - name: Prepare new database or resume the original window
+        id: prepare
         env:
           FITNESS_DB_KEY: ${{ secrets.FITNESS_DB_KEY }}
-        run: bash scripts/snapshot.sh initialize
+        run: |
+          : "${FITNESS_DB_KEY:?Missing FITNESS_DB_KEY}"
+          refs=$(git ls-remote --heads origin refs/heads/fitness-data)
+          if [ -n "$refs" ]; then
+            bash scripts/snapshot.sh restore
+            echo "mode=save" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=initialize" >> "$GITHUB_OUTPUT"
+          fi
+          uv run python -c "from scripts.database import Database; Database().conn.close()"
+
+      - name: Sync Garmin activities and health
+        env:
+          GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
+          GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
+          GARMIN_TOKENS: ${{ secrets.GARMIN_TOKENS }}
+        run: uv run python -m scripts.garmin_sync --initial
+
+      - name: Sync Stryd
+        if: "!cancelled() && steps.prepare.outcome == 'success'"
+        env:
+          STRYD_EMAIL: ${{ secrets.STRYD_EMAIL }}
+          STRYD_PASSWORD: ${{ secrets.STRYD_PASSWORD }}
+        run: uv run python -m scripts.stryd_sync --initial
+
+      - name: Sync Hevy
+        if: "!cancelled() && steps.prepare.outcome == 'success'"
+        env:
+          HEVY_API_KEY: ${{ secrets.HEVY_API_KEY }}
+        run: uv run python -m scripts.hevy_sync --initial
+
+      - name: Preserve successful syncs
+        if: "!cancelled() && steps.prepare.outcome == 'success'"
+        env:
+          FITNESS_DB_KEY: ${{ secrets.FITNESS_DB_KEY }}
+        run: bash scripts/snapshot.sh "${{ steps.prepare.outputs.mode }}"

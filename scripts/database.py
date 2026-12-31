@@ -2,8 +2,11 @@
 
 import os
 import sqlite3
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+
+INITIAL_DAYS = 30
 
 Table = Literal["sessions", "health"]
 
@@ -13,6 +16,9 @@ class ConfigurationError(Exception):
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracking (
+    id INTEGER PRIMARY KEY CHECK(id=1), first_day TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     external_id TEXT PRIMARY KEY NOT NULL CHECK(length(external_id)>0),
     date TEXT NOT NULL, name TEXT, training_type TEXT, source TEXT,
@@ -45,6 +51,21 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         if not readonly:
             self.conn.executescript(SCHEMA)
+            # Anchor once, even if a provider has no records in the initial window.
+            with self.conn:
+                first = datetime.now(UTC).date() - timedelta(days=INITIAL_DAYS)
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO tracking VALUES (1, ?)", (first.isoformat(),)
+                )
+
+    @property
+    def first_day(self) -> date:
+        return date.fromisoformat(self.conn.execute("SELECT first_day FROM tracking").fetchone()[0])
+
+    @property
+    def initial_end(self) -> date:
+        """Exclusive upper bound for the first 30 complete UTC days."""
+        return self.first_day + timedelta(days=INITIAL_DAYS)
 
     def exists(self, external_id: str, table: Table = "sessions") -> bool:
         return (

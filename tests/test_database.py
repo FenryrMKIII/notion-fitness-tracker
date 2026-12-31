@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -10,14 +10,13 @@ import pytest
 
 from scripts import garmin_sync, generate_charts_data, hevy_sync, stryd_sync
 from scripts.database import Database
-from scripts.import_notion import import_pages
 from tests.test_stryd_sync import SAMPLE_ACTIVITY
 
 
 def test_sync_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FITNESS_DB", str(tmp_path / "private" / "tracker.sqlite3"))
     db = Database()
-    day = date.today()
+    day = datetime.now(UTC).date()
     garmin = Mock()
     garmin.get_activities_by_date.return_value = [
         {
@@ -41,7 +40,11 @@ def test_sync_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     activity = dict(SAMPLE_ACTIVITY, timestamp=(day - date(1970, 1, 1)).days * 86400)
     with patch.object(stryd_sync, "fetch_activities", return_value=[activity]):
         for _ in range(2):
-            assert stryd_sync.sync_activities(db, Mock(), "", day, day) == (1, 0, 0)
+            assert stryd_sync.sync_activities(db, Mock(), "", day, day + timedelta(days=1)) == (
+                1,
+                0,
+                0,
+            )
     workout = {
         "id": "abc",
         "start_time": f"{day}T08:00:00Z",
@@ -68,24 +71,18 @@ def test_sync_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert "external_id" not in output.read_text()
 
 
-def test_import_history() -> None:
-    db = Database(":memory:")
-    props = {
-        "Date": {"date": {"start": "2025-01-01T10:00:00+01:00"}},
-        "Notes": {"rich_text": [{"plain_text": "foo"}, {"plain_text": "bar"}]},
-        "Condition": {"multi_select": [{"name": "Cold"}]},
-    }
-    pages = [{"id": "a", "properties": props}]
-    assert import_pages(db, "health", pages) == 1
-    assert import_pages(db, "health", pages) == 0
-    (row,) = db.records("health", "2025-01-01")
-    assert row["notes"] == "foobar"
-    assert json.loads(row["conditions"]) == ["Cold"]
-    assert row["external_id"] == "manual-a"
-    assert row["date"] == "2025-01-01"
-    props["External ID"] = {"rich_text": [{"plain_text": "garmin-42"}]}
-    assert import_pages(db, "sessions", pages) == 1
-    assert db.exists("garmin-42")
+def test_tracking_boundary(tmp_path: Path) -> None:
+    path = str(tmp_path / "test.sqlite3")
+    db = Database(path)
+    assert db.initial_end == datetime.now(UTC).date()
+    assert db.first_day == db.initial_end - timedelta(days=30)
+    db.conn.execute("UPDATE tracking SET first_day='2025-01-01'")
+    db.conn.commit()
+    db.conn.close()
+    db = Database(path)
+    assert db.first_day == date(2025, 1, 1)
+    assert db.initial_end == date(2025, 1, 31)
+    db.insert({"external_id": "garmin-42", "date": "2025-01-01"})
     assert not db.records("sessions", "2025-01-02")
     with pytest.raises(sqlite3.IntegrityError):
         db.insert({"external_id": "garmin-42", "date": "2025-01-01"})
@@ -126,3 +123,61 @@ def test_health_retry_keeps_manual_values() -> None:
     db.fill_health(dict(keys, resting_hr=60, steps=5))
     (row,) = db.records("health", "")
     assert row["steps"] == 0 and row["resting_hr"] == 60 and row["notes"] == "manual"
+
+
+def test_initial_hevy_paginates_and_stops_at_boundary() -> None:
+    db = Database(":memory:")
+
+    def workout(day: date) -> dict[str, str]:
+        return {"id": str(day), "start_time": f"{day}T08:00:00Z", "end_time": f"{day}T09:00:00Z"}
+
+    pages = [
+        {
+            "page_count": 3,
+            "workouts": [workout(db.initial_end), workout(db.initial_end - timedelta(days=1))],
+        },
+        {
+            "page_count": 3,
+            "workouts": [workout(db.first_day), workout(db.first_day - timedelta(days=1))],
+        },
+    ]
+    with patch.object(hevy_sync, "fetch_hevy_workouts", side_effect=pages) as fetch:
+        assert hevy_sync.sync_workouts(db, Mock(), {}, date.min, db.initial_end) == (2, 0)
+        assert fetch.call_count == 2
+    assert [r["date"] for r in db.records("sessions", "")] == [
+        str(db.first_day),
+        str(db.initial_end - timedelta(days=1)),
+    ]
+
+
+def test_stryd_rejects_out_of_window_responses() -> None:
+    db = Database(":memory:")
+    activities = [
+        dict(SAMPLE_ACTIVITY, timestamp=(day - date(1970, 1, 1)).days * 86400)
+        for day in (db.first_day - timedelta(days=1), db.first_day, db.initial_end)
+    ]
+    with patch.object(stryd_sync, "fetch_activities", return_value=activities) as fetch:
+        assert stryd_sync.sync_activities(db, Mock(), "", date.min, db.initial_end) == (0, 1, 0)
+        assert fetch.call_args.args[2:4] == (db.first_day, db.initial_end)
+    assert db.records("sessions", "")[0]["date"] == str(db.first_day)
+
+
+def test_initial_garmin_continues_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FITNESS_DB", str(tmp_path / "test.sqlite3"))
+    monkeypatch.setattr("sys.argv", ["garmin", "--initial"])
+    db = Database()
+    with (
+        patch.object(garmin_sync, "get_garmin_client"),
+        patch.object(
+            garmin_sync, "sync_activities", side_effect=[RuntimeError(), *([0] * 29)]
+        ) as sync,
+        patch.object(garmin_sync, "sync_sleep_and_steps"),
+        pytest.raises(SystemExit) as exc,
+    ):
+        garmin_sync.main()
+    assert exc.value.code == 1
+    assert [call.args[2] for call in sync.call_args_list] == [
+        db.first_day + timedelta(days=i) for i in range(30)
+    ]
