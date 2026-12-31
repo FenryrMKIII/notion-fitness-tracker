@@ -204,3 +204,20 @@ def test_daily_summary_and_independent_fallbacks() -> None:
     ]
     assert garmin.get_steps_data.call_count == 1
     assert garmin.get_heart_rates.call_count == 2
+
+
+def test_daily_ranges_preserve_zero_and_recover_missing_fields() -> None:
+    garmin = Mock()
+    garmin.connectapi.side_effect = [
+        {"data": [{"calendarDate": "2026-12-01", "totalSteps": 0}]},
+        [{"calendarDate": "2026-12-01", "restingHeartRate": 55}],
+    ]
+    garmin.get_daily_steps.return_value = [
+        {"calendarDate": "2026-12-01", "totalSteps": 10},
+        {"calendarDate": "2026-12-02", "totalSteps": 1000},
+        {"calendarDate": "2026-11-30", "totalSteps": 900},
+    ]
+    assert garmin_sync.fetch_daily_metrics(garmin, date(2026, 12, 1), date(2026, 12, 2)) == {
+        "2026-12-01": {"totalSteps": 0, "restingHeartRate": 55},
+        "2026-12-02": {"totalSteps": 1000},
+    }

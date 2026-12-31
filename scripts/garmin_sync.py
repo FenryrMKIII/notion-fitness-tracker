@@ -227,7 +227,52 @@ def build_health_properties(
     return {key: value for key, value in row.items() if value is not None}
 
 
-def sync_sleep_and_steps(client: Garmin, db: Database, target_date: date) -> None:
+def fetch_daily_metrics(client: Garmin, start: date, end: date) -> dict[str, dict[str, int]]:
+    """Fetch date-indexed metrics without depending on the legacy profile URLs."""
+    days: dict[str, dict[str, int]] = {}
+    first, last = start.isoformat(), end.isoformat()
+
+    def merge(rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            day = row.get("calendarDate")
+            if not isinstance(day, str) or not first <= day <= last:
+                continue
+            for key in ("totalSteps", "restingHeartRate"):
+                value = row.get(key)
+                if isinstance(value, (int, float)):
+                    days.setdefault(day, {}).setdefault(key, int(value))
+
+    # These range helpers are not exposed by the Python 3.11 version of garminconnect.
+    try:
+        result = client.connectapi(
+            "/usersummary-service/v2/dailysummaries",
+            params={"startDate": first, "endDate": last},
+        )
+        merge(result.get("data") or [])
+    except Exception as exc:
+        logger.warning("Daily summaries unavailable: %s", type(exc).__name__)
+
+    count = (end - start).days + 1
+    for key in ("totalSteps", "restingHeartRate"):
+        if sum(key in row for row in days.values()) < count:
+            try:
+                if key == "totalSteps":
+                    merge(client.get_daily_steps(first, last))
+                else:
+                    merge(
+                        client.connectapi(
+                            f"/usersummary-service/stats/heartRate/daily/{first}/{last}"
+                        )
+                    )
+            except Exception as exc:
+                logger.warning("Daily series unavailable for %s: %s", key, type(exc).__name__)
+        logger.info("%s coverage: %d/%d days", key, sum(key in row for row in days.values()), count)
+    return days
+
+
+def sync_sleep_and_steps(
+    client: Garmin, db: Database, target_date: date, metrics: dict[str, int] | None = None
+) -> None:
     """Fetch health data from Garmin and create a Health Status Log entry."""
     # Fetch each endpoint independently
     sleep_data: dict[str, Any] | None = None
@@ -240,7 +285,7 @@ def sync_sleep_and_steps(client: Garmin, db: Database, target_date: date) -> Non
     day = target_date.isoformat()
     steps = resting_hr = None
     try:
-        summary = client.get_user_summary(day)
+        summary = metrics or client.get_user_summary(day)
         if isinstance(summary, dict):
             resting_hr = extract_resting_hr(summary)
             if summary.get("totalSteps") is not None:
@@ -331,12 +376,13 @@ def main() -> None:
 
     total_synced = 0
     failed_days: list[date] = []
+    daily = fetch_daily_metrics(client, start_date, end_date)
     current = start_date
     while current <= end_date:
         logger.info("--- %s ---", current)
         try:
             synced = sync_activities(client, db, current)
-            sync_sleep_and_steps(client, db, current)
+            sync_sleep_and_steps(client, db, current, daily.get(current.isoformat()))
             total_synced += synced
         except Exception as exc:
             logger.error("Failed to sync %s: %s", current, type(exc).__name__)
