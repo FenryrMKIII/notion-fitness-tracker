@@ -210,7 +210,16 @@ def test_daily_ranges_preserve_zero_and_recover_missing_fields() -> None:
     garmin = Mock()
     garmin.connectapi.side_effect = [
         {"data": [{"calendarDate": "2026-12-01", "totalSteps": 0}]},
-        [{"calendarDate": "2026-12-01", "restingHeartRate": 55}],
+        {
+            "allMetrics": {
+                "metricsMap": {
+                    "WELLNESS_RESTING_HEART_RATE": [
+                        {"calendarDate": "2026-12-01", "value": 55},
+                        {"calendarDate": "2026-12-02", "value": None},
+                    ]
+                }
+            }
+        },
     ]
     garmin.get_daily_steps.return_value = [
         {"calendarDate": "2026-12-01", "totalSteps": 10},

@@ -259,10 +259,19 @@ def fetch_daily_metrics(client: Garmin, start: date, end: date) -> dict[str, dic
                 if key == "totalSteps":
                     merge(client.get_daily_steps(first, last))
                 else:
+                    report = client.connectapi(
+                        f"/userstats-service/wellness/daily/{client.display_name}",
+                        params={"fromDate": first, "untilDate": last, "metricId": 60},
+                    )
+                    metrics = (report.get("allMetrics") or {}).get("metricsMap") or {}
                     merge(
-                        client.connectapi(
-                            f"/usersummary-service/stats/heartRate/daily/{first}/{last}"
-                        )
+                        [
+                            {
+                                "calendarDate": row.get("calendarDate"),
+                                "restingHeartRate": row.get("value"),
+                            }
+                            for row in metrics.get("WELLNESS_RESTING_HEART_RATE") or []
+                        ]
                     )
             except Exception as exc:
                 logger.warning("Daily series unavailable for %s: %s", key, type(exc).__name__)
@@ -299,6 +308,8 @@ def sync_sleep_and_steps(
         except Exception as exc:
             logger.warning("Could not fetch steps data: %s", type(exc).__name__)
 
+    if resting_hr is None and sleep_data:
+        resting_hr = extract_resting_hr(sleep_data)
     if resting_hr is None:
         try:
             resting_hr = extract_resting_hr(client.get_heart_rates(day))
