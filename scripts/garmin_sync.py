@@ -71,10 +71,11 @@ def get_garmin_client() -> Garmin:
         token_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(base64.b64decode(encoded)), mode="r:gz") as archive:
             for name in ("oauth1_token.json", "oauth2_token.json"):
-                member = archive.getmember(name)
-                if not member.isfile():
-                    raise ConfigurationError("Invalid Garmin token archive")
-                stream = archive.extractfile(member)
+                # Older tar -C DIR . archives prefix filenames with ./.
+                matches = [m for m in archive if m.isfile() and Path(m.name).name == name]
+                if len(matches) != 1:
+                    raise ConfigurationError(f"Expected one {name} in the Garmin archive")
+                stream = archive.extractfile(matches[0])
                 if stream is None:
                     raise ConfigurationError("Missing Garmin token file")
                 (token_dir / name).write_bytes(stream.read())
@@ -319,6 +320,9 @@ def main() -> None:
     try:
         db = Database()
         client = get_garmin_client()
+    except ConfigurationError as exc:
+        logger.error("%s", exc)
+        raise SystemExit(1) from None
     except Exception as exc:
         logger.error("Garmin setup failed (%s). Check credentials and tokens.", type(exc).__name__)
         raise SystemExit(1) from None

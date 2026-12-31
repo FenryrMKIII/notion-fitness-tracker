@@ -1,6 +1,9 @@
 """Tests for scripts.garmin_sync helper functions."""
 
 from datetime import date
+from pathlib import Path
+
+import pytest
 
 from scripts.garmin_sync import (
     GARMIN_TYPE_MAPPING,
@@ -253,3 +256,32 @@ class TestBuildHealthProperties:
         )
         ext_id = props["external_id"]
         assert ext_id == "garmin-health-2026-01-15"
+
+
+def test_garmin_archive_formats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import io
+    import tarfile
+    from unittest.mock import patch
+
+    from scripts import garmin_sync
+
+    monkeypatch.setenv("GARMIN_EMAIL", "synthetic@example.org")
+    monkeypatch.setenv("GARMIN_PASSWORD", "synthetic")
+    for idx, prefix in enumerate(("", "./", ".garmin_tokens/")):
+        folder = tmp_path / str(idx)
+        monkeypatch.setattr(garmin_sync, "GARMIN_TOKEN_DIR", str(folder))
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            for name in ("oauth1_token.json", "oauth2_token.json", "unused"):
+                info = tarfile.TarInfo(prefix + name)
+                info.size = 2
+                tar.addfile(info, io.BytesIO(b"{}"))
+        monkeypatch.setenv("GARMIN_TOKENS", base64.b64encode(archive.getvalue()).decode())
+        with patch.object(garmin_sync, "Garmin") as client:
+            garmin_sync.get_garmin_client()
+            client.return_value.login.assert_called_once_with(str(folder))
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "oauth1_token.json",
+            "oauth2_token.json",
+        ]
