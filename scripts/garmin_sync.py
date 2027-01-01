@@ -354,7 +354,14 @@ def main() -> None:
     )
     parser.add_argument("--verbose", "-v", action="store_true")
     parser.add_argument("--initial", action="store_true", help="Sync the first 30 complete days")
+    parser.add_argument(
+        "--today-activities",
+        action="store_true",
+        help="Also sync today's workouts without saving incomplete health totals",
+    )
     args = parser.parse_args()
+    if args.today_activities and (args.date or args.initial):
+        parser.error("--today-activities requires the default end date")
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -389,18 +396,25 @@ def main() -> None:
     failed_days: list[date] = []
     daily = fetch_daily_metrics(client, start_date, end_date)
     current = start_date
-    while current <= end_date:
+    # Health values are filled only when missing, so never freeze partial daily totals.
+    last_activity_date = end_date + timedelta(days=1) if args.today_activities else end_date
+    while current <= last_activity_date:
         logger.info("--- %s ---", current)
         try:
             synced = sync_activities(client, db, current)
-            sync_sleep_and_steps(client, db, current, daily.get(current.isoformat()))
+            if current <= end_date:
+                sync_sleep_and_steps(client, db, current, daily.get(current.isoformat()))
             total_synced += synced
         except Exception as exc:
             logger.error("Failed to sync %s: %s", current, type(exc).__name__)
             failed_days.append(current)
         current += timedelta(days=1)
 
-    logger.info("Done: %d activities synced across %d days", total_synced, num_days)
+    logger.info(
+        "Done: %d activities synced across %d days",
+        total_synced,
+        (last_activity_date - start_date).days + 1,
+    )
     if failed_days:
         logger.warning("Failed days: %s", ", ".join(d.isoformat() for d in failed_days))
         raise SystemExit(1)

@@ -75,6 +75,67 @@ const TIME_OPTIONS = {
 // Init
 // ---------------------------------------------------------------------------
 
+function displayData(data) {
+  allData = data;
+  const updated = document.getElementById('lastUpdated');
+  updated.textContent = data.meta.latest
+    ? 'Data through ' + new Date(data.meta.latest).toLocaleDateString('en-GB', {
+        timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric',
+      })
+    : 'No data yet';
+  updated.title = 'Dashboard built ' + new Date(data.generated_at).toLocaleString();
+  renderAll();
+}
+
+function setupSync() {
+  const header = document.querySelector('header');
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--header-height', header.offsetHeight + 'px');
+  }).observe(header);
+
+  // GitHub owns authentication and confirmation. A link click alone doesn't
+  // prove that a run was submitted, so only announce a verified data refresh.
+  const status = document.getElementById('syncStatus');
+  let timer;
+  let deadline = 0;
+  let checking = false;
+
+  async function checkForUpdate() {
+    if (!deadline || checking || document.hidden) return;
+    if (Date.now() > deadline) {
+      clearInterval(timer);
+      deadline = 0;
+      status.textContent = 'No new dashboard detected. Check the run in GitHub Actions.';
+      return;
+    }
+    checking = true;
+    try {
+      const response = await fetch('data.json?check=' + Date.now(), { cache: 'no-store' });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Date.parse(data.generated_at) > Date.parse(allData.generated_at)) {
+        clearInterval(timer);
+        deadline = 0;
+        displayData(data);
+        status.textContent = 'Dashboard refreshed.';
+      }
+    } catch {
+      // A deployment may briefly interrupt the request. Keep the current charts.
+    } finally {
+      checking = false;
+    }
+  }
+
+  document.getElementById('triggerSync').addEventListener('click', () => {
+    status.textContent = 'On GitHub, select Run workflow and confirm on main. This page will check for updates for 10 minutes.';
+    deadline = Date.now() + 10 * 60 * 1000;
+    clearInterval(timer);
+    timer = setInterval(checkForUpdate, 20000);
+  });
+  document.addEventListener('visibilitychange', checkForUpdate);
+  window.addEventListener('focus', checkForUpdate);
+}
+
 async function init() {
   try {
     const resp = await fetch('data.json');
@@ -90,11 +151,9 @@ async function init() {
     return;
   }
 
-  document.getElementById('lastUpdated').textContent =
-    `Updated: ${new Date(allData.generated_at).toLocaleDateString()}`;
-
   setupFilterButtons();
-  renderAll();
+  setupSync();
+  displayData(allData);
 }
 
 // ---------------------------------------------------------------------------

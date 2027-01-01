@@ -53,7 +53,38 @@ header h1 {
   font-weight: 600;
 }
 
+.sync-button {
+  order: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid #388bfd80;
+  border-radius: 6px;
+  background: #10243b;
+  color: #87c2ff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sync-button:is(:hover, :focus-visible) {
+  border-color: var(--accent-blue);
+  background: #173658;
+  color: white;
+}
+
+#syncStatus:not(:empty) {
+  max-width: 1400px;
+  margin: 0.5rem auto 0;
+  color: #c9d1d9;
+  font-size: 0.8rem;
+  text-align: right;
+}
+
 .header-meta {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 1rem;
@@ -99,7 +130,7 @@ nav {
   border-bottom: 1px solid var(--border);
   padding: 0 2rem;
   position: sticky;
-  top: 56px;
+  top: var(--header-height, 65px);
   z-index: 99;
   overflow-x: auto;
   white-space: nowrap;
@@ -328,8 +359,30 @@ footer {
   }
 
   .header-content {
-    flex-direction: column;
-    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
+  header h1 {
+    font-size: clamp(1rem, 4.8vw, 1.25rem);
+  }
+
+  .sync-button {
+    order: 0;
+    padding-inline: 8px;
+  }
+
+  .header-meta {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.4rem;
+  }
+
+  .filter-buttons button {
+    padding-inline: clamp(5px, 2vw, 12px);
+  }
+
+  .last-updated {
+    text-align: right;
   }
 
   nav {

@@ -10,6 +10,16 @@
   <header>
     <div class="header-content">
       <h1>Fitness Dashboard</h1>
+      <a class="sync-button" id="triggerSync" target="_blank" rel="noopener noreferrer"
+         href="https://github.com/FenryrMKIII/notion-fitness-tracker/actions/workflows/running_sync.yml"
+         title="Choose Run workflow on GitHub to sync Garmin, Stryd and Hevy"
+         aria-label="Trigger sync (confirm with Run workflow on GitHub, opens a new tab)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0 1 14-3l3 4M20 15a8.5 8.5 0 0 1-14 3l-3-4"/>
+        </svg>
+        Trigger sync
+      </a>
       <div class="header-meta">
         <div class="filter-buttons" id="rangeFilter">
           <button data-range="4w">4W</button>
@@ -21,6 +31,7 @@
         <span class="last-updated" id="lastUpdated"></span>
       </div>
     </div>
+    <div id="syncStatus" role="status"></div>
   </header>
 
   <nav id="sectionNav">

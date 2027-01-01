@@ -230,3 +230,22 @@ def test_daily_ranges_preserve_zero_and_recover_missing_fields() -> None:
         "2026-12-01": {"totalSteps": 0, "restingHeartRate": 55},
         "2026-12-02": {"totalSteps": 1000},
     }
+
+
+def test_manual_sync_includes_today_without_partial_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FITNESS_DB", str(tmp_path / "test.sqlite3"))
+    monkeypatch.setattr("sys.argv", ["garmin", "--days", "3", "--today-activities"])
+    today = datetime.now(UTC).date()
+    completed = [today - timedelta(days=i) for i in (3, 2, 1)]
+    with (
+        patch.object(garmin_sync, "get_garmin_client"),
+        patch.object(garmin_sync, "fetch_daily_metrics", return_value={}) as metrics,
+        patch.object(garmin_sync, "sync_activities", return_value=0) as activities,
+        patch.object(garmin_sync, "sync_sleep_and_steps") as health,
+    ):
+        garmin_sync.main()
+    assert [call.args[2] for call in activities.call_args_list] == [*completed, today]
+    assert [call.args[2] for call in health.call_args_list] == completed
+    assert metrics.call_args.args[1:] == (completed[0], completed[-1])

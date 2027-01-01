@@ -5,12 +5,17 @@ on:
     - cron: '0 7 * * *'  # Daily at 7 AM UTC — Garmin then Stryd sequential
   workflow_dispatch:
     inputs:
+      include_hevy:
+        description: 'Include Hevy workouts alongside Garmin and Stryd'
+        type: boolean
+        default: true
       garmin_date:
         description: 'Garmin: date to sync (YYYY-MM-DD). Defaults to yesterday.'
         type: string
         required: false
       garmin_days:
-        description: 'Garmin: number of days to sync (counting back from date).'
+        description: 'Garmin: completed days to sync (counting back from date).'
+        default: '3'
         type: string
         required: false
       stryd_since:
@@ -63,7 +68,11 @@ jobs:
           INPUT_GARMIN_DAYS: ${{ inputs.garmin_days }}
         run: |
           args=()
-          [ -n "$INPUT_GARMIN_DATE" ] && args+=(--date "$INPUT_GARMIN_DATE")
+          if [ -n "$INPUT_GARMIN_DATE" ]; then
+            args+=(--date "$INPUT_GARMIN_DATE")
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            args+=(--today-activities)
+          fi
           [ -n "$INPUT_GARMIN_DAYS" ] && args+=(--days "$INPUT_GARMIN_DAYS")
           [ "${{ inputs.verbose }}" = "true" ] && args+=(--verbose)
           uv run python -m scripts.garmin_sync "${args[@]}"
@@ -79,6 +88,12 @@ jobs:
           [ -n "$INPUT_STRYD_SINCE" ] && args+=(--since "$INPUT_STRYD_SINCE")
           [ "${{ inputs.verbose }}" = "true" ] && args+=(--verbose)
           uv run python -m scripts.stryd_sync "${args[@]}"
+
+      - name: Run Hevy sync
+        if: "!cancelled() && steps.restore.outcome == 'success' && inputs.include_hevy"
+        env:
+          HEVY_API_KEY: ${{ secrets.HEVY_API_KEY }}
+        run: uv run python -m scripts.hevy_sync
 
       - name: Save encrypted SQLite database
         if: "!cancelled() && steps.restore.outcome == 'success'"
