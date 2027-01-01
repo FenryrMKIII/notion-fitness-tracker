@@ -116,12 +116,15 @@ function getCutoffDate() {
   if (!allData || currentRange === 'all') return null;
   const latest = allData.meta.latest;
   if (!latest) return null;
-  const d = new Date(latest + 'T00:00:00');
-  switch (currentRange) {
-    case '4w': d.setDate(d.getDate() - 28); break;
-    case '3m': d.setMonth(d.getMonth() - 3); break;
-    case '6m': d.setMonth(d.getMonth() - 6); break;
-    case '1y': d.setFullYear(d.getFullYear() - 1); break;
+  const d = new Date(latest + 'T00:00:00Z');
+  if (currentRange === '4w') {
+    d.setUTCDate(d.getUTCDate() - 27); // Both endpoints are included.
+  } else {
+    const months = { '3m': 3, '6m': 6, '1y': 12 }[currentRange];
+    // Clamp month-end dates instead of rolling into the following month.
+    const day = d.getUTCDate();
+    d.setUTCMonth(d.getUTCMonth() - months + 1, 0);
+    d.setUTCDate(Math.min(day, d.getUTCDate()));
   }
   return d.toISOString().slice(0, 10);
 }
@@ -141,7 +144,7 @@ function renderAll() {
   Object.values(charts).forEach(c => c.destroy());
   charts = {};
 
-  if (!allData || !allData.meta.total_training) return;
+  if (!allData) return;
 
   const sessions = filterByDate(allData.sessions, 'date');
   const health = filterByDate(allData.health, 'date');
@@ -152,6 +155,7 @@ function renderAll() {
 
   // Calendar heatmap
   renderHeatmap(sessions);
+  if (!allData.meta.total_training) return;
 
   // Performance
   renderPowerTrend(sessions);
@@ -192,132 +196,156 @@ function renderAll() {
 
 function renderHeatmap(sessions) {
   const container = document.getElementById('heatmap');
-  const legendEl = document.getElementById('heatmapLegend');
-  container.innerHTML = '';
-  legendEl.innerHTML = '';
+  const legend = document.getElementById('heatmapLegend');
+  container.replaceChildren();
+  legend.replaceChildren();
 
-  if (!sessions.length) return;
+  const { earliest, latest } = allData.meta;
+  if (!earliest || !latest) {
+    container.textContent = 'No dates available yet.';
+    return;
+  }
 
-  // Build day -> types map
-  const dayMap = {};
-  sessions.forEach(s => {
-    if (!s.date || !s.training_type) return;
-    const d = s.date.slice(0, 10);
-    if (!dayMap[d]) dayMap[d] = new Set();
-    dayMap[d].add(s.training_type);
-  });
+  // Treat ISO dates as calendar days, independent of browser timezone and DST.
+  const day = 86400000;
+  const first = getCutoffDate() || earliest;
+  const start = Date.parse(first);
+  const end = Date.parse(latest);
+  const monday = start - ((new Date(start).getUTCDay() + 6) % 7) * day;
+  const weeks = Math.floor((end - monday) / (7 * day)) + 1;
+  const format = (date, options) =>
+    date.toLocaleDateString('en-GB', { ...options, timeZone: 'UTC' });
+  const dateFormat = { day: 'numeric', month: 'short', year: 'numeric' };
+  const range = format(new Date(start), dateFormat) + ' – ' + format(new Date(end), dateFormat);
 
-  // Determine date range: from first Monday to last Sunday covering filtered data
-  const dates = Object.keys(dayMap).sort();
-  const allSessionDates = sessions.map(s => s.date).filter(Boolean).sort();
-  const firstDate = new Date(allSessionDates[0] + 'T00:00:00');
-  const lastDate = new Date(allSessionDates[allSessionDates.length - 1] + 'T00:00:00');
+  const byDay = new Map();
+  const types = new Set();
+  for (const session of sessions) {
+    if (!session.date) continue;
+    const iso = session.date.slice(0, 10);
+    const type = session.training_type || 'Other';
+    if (!byDay.has(iso)) byDay.set(iso, new Set());
+    byDay.get(iso).add(type);
+    types.add(type);
+  }
 
-  // Extend to full weeks (Mon-Sun)
-  const startMon = new Date(firstDate);
-  startMon.setDate(startMon.getDate() - ((startMon.getDay() + 6) % 7));
-  const endSun = new Date(lastDate);
-  endSun.setDate(endSun.getDate() + ((7 - endSun.getDay()) % 7));
+  const summary = document.createElement('div');
+  summary.className = 'heatmap-summary';
+  const count = document.createElement('strong');
+  count.textContent = byDay.size + (byDay.size === 1 ? ' active day' : ' active days');
+  const detail = document.createElement('span');
+  detail.textContent = range;
+  summary.append(count, detail);
 
-  // Count weeks
-  const totalDays = Math.round((endSun - startMon) / 86400000) + 1;
-  const totalWeeks = Math.ceil(totalDays / 7);
-
-  // Build grid
   const wrapper = document.createElement('div');
   wrapper.className = 'heatmap-container';
-
   const grid = document.createElement('div');
   grid.className = 'heatmap-grid';
-  grid.style.gridTemplateColumns = `auto repeat(${totalWeeks}, 14px)`;
-
-  // Month labels row
-  const emptyCorner = document.createElement('div');
-  grid.appendChild(emptyCorner);
-
-  let prevMonth = -1;
-  let lastLabelWeek = -Infinity;
-  const minLabelGap = 3; // minimum weeks between labels to avoid overlap
-  for (let w = 0; w < totalWeeks; w++) {
-    const weekDate = new Date(startMon);
-    weekDate.setDate(weekDate.getDate() + w * 7);
-    const month = weekDate.getMonth();
-    const label = document.createElement('div');
-    label.className = 'heatmap-month-label';
-    if (month !== prevMonth) {
-      if (w - lastLabelWeek >= minLabelGap) {
-        label.textContent = weekDate.toLocaleString('en', { month: 'short' });
-        lastLabelWeek = w;
-      }
-      prevMonth = month;
-    }
-    grid.appendChild(label);
-  }
-
-  // Day rows (Mon=0 to Sun=6)
-  const dayNames = ['Mon', '', 'Wed', '', 'Fri', '', 'Sun'];
-  for (let dow = 0; dow < 7; dow++) {
-    const dayLabel = document.createElement('div');
-    dayLabel.className = 'heatmap-day-label';
-    dayLabel.textContent = dayNames[dow];
-    grid.appendChild(dayLabel);
-
-    for (let w = 0; w < totalWeeks; w++) {
-      const cellDate = new Date(startMon);
-      cellDate.setDate(cellDate.getDate() + w * 7 + dow);
-      const iso = cellDate.getFullYear() + '-' +
-        String(cellDate.getMonth() + 1).padStart(2, '0') + '-' +
-        String(cellDate.getDate()).padStart(2, '0');
-
-      const cell = document.createElement('div');
-      cell.className = 'heatmap-cell';
-
-      const types = dayMap[iso];
-      if (types) {
-        const typeArr = [...types];
-        cell.setAttribute('data-type', typeArr.join(','));
-
-        if (typeArr.length === 1) {
-          cell.style.background = TYPE_COLORS[typeArr[0]] || COLORS.gray;
-        } else {
-          // Multi-activity day: diagonal split
-          const c1 = TYPE_COLORS[typeArr[0]] || COLORS.gray;
-          const c2 = TYPE_COLORS[typeArr[1]] || COLORS.gray;
-          cell.style.setProperty('--color-1', c1);
-          cell.style.setProperty('--color-2', c2);
-          cell.classList.add('multi');
-        }
-
-        // Tooltip
-        const tooltip = document.createElement('div');
-        tooltip.className = 'heatmap-tooltip';
-        const dateStr = cellDate.toLocaleDateString('en', { weekday: 'short', month: 'short', day: 'numeric' });
-        tooltip.textContent = `${dateStr}: ${typeArr.join(', ')}`;
-        cell.appendChild(tooltip);
-      }
-
-      grid.appendChild(cell);
-    }
-  }
-
+  grid.style.setProperty('--weeks', weeks);
+  grid.setAttribute('role', 'group');
+  grid.setAttribute('aria-label', 'Activity by day, ' + range);
   wrapper.appendChild(grid);
-  container.appendChild(wrapper);
+  container.append(summary, wrapper);
 
-  // Legend
-  const seenTypes = new Set();
-  sessions.forEach(s => { if (s.training_type) seenTypes.add(s.training_type); });
-  [...seenTypes].sort().forEach(type => {
-    const item = document.createElement('div');
-    item.className = 'heatmap-legend-item';
-    const swatch = document.createElement('div');
-    swatch.className = 'heatmap-legend-swatch';
-    swatch.style.background = TYPE_COLORS[type] || COLORS.gray;
+  // Label the week containing the first of each month. Skip a narrow
+  // partial month at either edge if the label would overlap its neighbor.
+  const months = [];
+  for (let w = 0; w < weeks; w++) {
+    const date = new Date(Math.min(end, monday + (w * 7 + 6) * day));
+    const month = format(date, { month: 'short' });
+    if (months.at(-1)?.name !== month) {
+      months.push({ name: month, week: w });
+    }
+  }
+  months.forEach(({ name, week }, i) => {
+    const span = (months[i + 1]?.week ?? weeks) - week;
+    if (span === 1 && weeks > 1) return;
     const label = document.createElement('span');
-    label.textContent = type;
-    item.appendChild(swatch);
-    item.appendChild(label);
-    legendEl.appendChild(item);
+    label.className = 'heatmap-month-label';
+    label.style.gridArea = '1 / ' + (week + 2) + ' / 2 / span ' + span;
+    const monthName = document.createElement('span');
+    monthName.textContent = name;
+    label.appendChild(monthName);
+    grid.appendChild(label);
   });
+
+  const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  dayNames.forEach((name, row) => {
+    const label = document.createElement('span');
+    label.className = 'heatmap-day-label';
+    label.style.gridArea = (row + 2) + ' / 1';
+    label.textContent = name;
+    grid.appendChild(label);
+  });
+
+  for (let time = start; time <= end; time += day) {
+    const date = new Date(time);
+    const iso = date.toISOString().slice(0, 10);
+    const offset = (time - monday) / day;
+    const activities = [...(byDay.get(iso) || [])];
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'heatmap-cell';
+    cell.style.gridArea = (offset % 7 + 2) + ' / ' + (Math.floor(offset / 7) + 2);
+    cell.dataset.date = iso;
+    let description = 'No workout logged';
+    if (iso < earliest) {
+      cell.classList.add('untracked');
+      description = 'No data';
+    } else if (activities.length) {
+      description = activities.join(', ');
+      cell.dataset.type = description;
+      const colors = activities.map(type => TYPE_COLORS[type] || COLORS.gray);
+      cell.style.background = colors.length === 1 ? colors[0] :
+        'linear-gradient(135deg, ' + colors.map((color, i) =>
+          color + ' ' + (100 * i / colors.length) + '% ' + (100 * (i + 1) / colors.length) + '%'
+        ).join(', ') + ')';
+    }
+    const text = format(date, { weekday: 'short', ...dateFormat }) + ' · ' + description;
+    cell.setAttribute('aria-label', text);
+    cell.tabIndex = time === end ? 0 : -1;
+    grid.appendChild(cell);
+  }
+
+  // One tab stop for the calendar. Arrow keys move by days or weeks.
+  function showDay(cell) {
+    if (!cell.matches('.heatmap-cell')) return;
+    detail.textContent = cell.getAttribute('aria-label');
+  }
+  grid.onpointerover = event => showDay(event.target);
+  grid.onpointerleave = () => {
+    detail.textContent = grid.querySelector(':focus')?.getAttribute('aria-label') || range;
+  };
+  grid.addEventListener('focusout', () => { detail.textContent = range; });
+  grid.addEventListener('focusin', event => {
+    grid.querySelector('[tabindex="0"]').tabIndex = -1;
+    event.target.tabIndex = 0;
+    showDay(event.target);
+  });
+  grid.onclick = event => {
+    if (event.target.matches('.heatmap-cell')) event.target.focus({ preventScroll: true });
+  };
+  grid.onkeydown = event => {
+    const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const next = new Date(Date.parse(event.target.dataset.date) + step * day);
+    grid.querySelector('[data-date="' + next.toISOString().slice(0, 10) + '"]')?.focus();
+  };
+  wrapper.scrollLeft = wrapper.scrollWidth;
+
+  function addKey(label, color, className = '') {
+    const item = document.createElement('span');
+    item.className = 'heatmap-legend-item';
+    const swatch = document.createElement('span');
+    swatch.className = 'heatmap-legend-swatch ' + className;
+    if (color) swatch.style.background = color;
+    item.append(swatch, label);
+    legend.appendChild(item);
+  }
+  [...types].sort().forEach(type => addKey(type, TYPE_COLORS[type] || COLORS.gray));
+  addKey('No workout');
+  if (first < earliest) addKey('No data', null, 'untracked');
 }
 
 // ---------------------------------------------------------------------------
